@@ -1,0 +1,12 @@
+# Changelog
+
+All notable changes will be documented here.
+
+## Unreleased
+
+- First release, for Laravel Go `v0.1.2` and Klaviyo API revision `2026-10-15`. `Send` writes
+  profiles, events, subscriptions and unsubscriptions to Klaviyo now, and `Queue` sends them from
+  the `klaviyo.sync` job, with a retry window, waits for Klaviyo's `Retry-After`, one job per list
+  add, and items sealed with the application key. Consent marks in the cache stop a late consent
+  job after a newer opposite write. Adds per-profile debounce, the `Sent`, `Failed` and
+  `Superseded` events, the `klaviyotest` fake and the `klaviyo:check` command.
