@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	laravel "go.laravel.com"
@@ -67,6 +68,33 @@ type Package struct{ configure []func(cfg *Config) }
 type Client struct {
 	cfg    Config
 	jitter func() time.Duration // the random part of a wait, 0 to 5s
+
+	mu  sync.Mutex
+	rec Recorder
+}
+
+// Recorder receives the items of Send and Queue instead of Klaviyo. It is the hook klaviyotest
+// uses.
+type Recorder interface {
+	Record(item Item, queued bool)
+}
+
+// Fake installs r for this application: Send and Queue check and copy their items, hand them to r,
+// and send, queue and mark nothing. It reports false when a recorder is already installed.
+func (c *Client) Fake(r Recorder) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rec != nil {
+		return false
+	}
+	c.rec = r
+	return true
+}
+
+func (c *Client) recorder() Recorder {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rec
 }
 
 // New returns the package. Each configure function changes the settings read from the environment.
@@ -106,6 +134,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	}
 	app.Services(&Client{cfg: cfg, jitter: func() time.Duration { return rand.N(5 * time.Second) }})
 	app.Jobs(Sync{})
+	app.Commands(checkCommand{})
 	return nil
 }
 

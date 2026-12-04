@@ -22,6 +22,7 @@ import (
 // list of a Profile. It returns the first error; the items before it stay sent. An invalid item is
 // an *ItemError and nothing is sent.
 //
+// Under a fake (klaviyotest) Send checks the items and records them, and sends and marks nothing.
 // Without a private key Send checks the items and sends nothing. Under the kill switch (a key and
 // KLAVIYO_ENABLED=false) profiles and events are checked and dropped, and a Subscription or an
 // Unsubscription ends the call with ErrDisabled: the consent write is still to be sent.
@@ -41,7 +42,7 @@ func Send(ctx context.Context, items ...Item) error {
 	c := From(ctx)
 	cfg := c.Config()
 	ps, err := prepare(ctx, items)
-	if err != nil || cfg.PrivateKey == "" {
+	if err != nil || c.recorded(ps, false) || cfg.PrivateKey == "" {
 		return err
 	}
 	var listeners error
@@ -80,6 +81,7 @@ func Send(ctx context.Context, items ...Item) error {
 // sealed with the application key; the private key is read when it runs. An invalid item is an
 // *ItemError and nothing is queued.
 //
+// Under a fake (klaviyotest) Queue checks the items and records them, and queues and marks nothing.
 // Without a private key Queue checks the items and queues nothing. Under the kill switch profiles
 // and events are checked and dropped, and the jobs of a Subscription or an Unsubscription are
 // pushed: a worker under the switch fails them with ErrDisabled, and queue:retry sends them once
@@ -103,7 +105,7 @@ func Queue(ctx context.Context, items ...Item) error {
 	c := From(ctx)
 	cfg := c.Config()
 	ps, err := prepare(ctx, items)
-	if err != nil || cfg.PrivateKey == "" {
+	if err != nil || c.recorded(ps, true) || cfg.PrivateKey == "" {
 		return err
 	}
 	if !cfg.Enabled {
@@ -154,6 +156,18 @@ func Queue(ctx context.Context, items ...Item) error {
 		_, err = queue.OnConnection(cfg.Connection).OnQueue(cfg.Queue).Bulk(ctx, jobs...)
 		return err
 	})
+}
+
+// recorded hands the items to the installed recorder, if any, and reports whether it did.
+func (c *Client) recorded(ps []prepared, queued bool) bool {
+	rec := c.recorder()
+	if rec == nil {
+		return false
+	}
+	for _, p := range ps {
+		rec.Record(p.item, queued)
+	}
+	return true
 }
 
 // sendOne delivers one item and, for a profile, adds it to its lists. It dispatches Sent after
