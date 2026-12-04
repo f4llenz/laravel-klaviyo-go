@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	laravel "go.laravel.com"
@@ -20,15 +21,17 @@ import (
 var ErrUnreadable = errors.New("klaviyo: the queued data cannot be read with the application key")
 
 // Sync is the queued job: one item, or one list add of a profile. Its fields are the payload on
-// the queue. The item is sealed with the application key; the kind, the Ref, a list job's two IDs
-// and the options are in clear text.
+// the queue. The item is sealed with the application key; the kind, the Ref, a list job's two IDs,
+// a debounced profile's keyed debounce ID and the options are in clear text. The options hold
+// RetryFor, MaxErrors and Backoff, and DebounceFor and MaxWait for a debounced profile.
 type Sync struct {
 	Kind      Kind
 	Ref       string
+	Key       string        `json:",omitzero"` // a debounced profile: its debounce ID
 	Sealed    string        `json:",omitzero"` // the item, encrypted with the application key
 	ProfileID string        `json:",omitzero"` // a list job: the profile to add
 	ListID    string        `json:",omitzero"` // a list job: the list
-	Options   queue.Options // RetryFor, MaxErrors and Backoff from the settings at Queue time
+	Options   queue.Options // from the settings at Queue time; see Queue
 }
 
 // JobName implements the framework's job naming. The name is stable across releases.
@@ -36,6 +39,26 @@ func (Sync) JobName() string { return "klaviyo.sync" }
 
 // JobOptions returns the options the job was queued with.
 func (j Sync) JobOptions() queue.Options { return j.Options }
+
+// DebounceID returns the debounce ID of a debounced profile job, and "" for any other job. The
+// worker drops a waiting job when a newer one with the same ID was queued.
+func (j Sync) DebounceID() string { return j.Key }
+
+// debounceID returns the debounce ID of a profile: a keyed hash of the type and the text of its
+// first identifier, so no address is stored in clear text. The email is lowercased.
+func debounceID(ctx context.Context, p Profile) (string, error) {
+	kind, who := "id", p.ID
+	switch {
+	case who != "":
+	case p.Email != "":
+		kind, who = "email", strings.ToLower(p.Email)
+	case p.Phone != "":
+		kind, who = "phone", p.Phone
+	default:
+		kind, who = "external", p.ExternalID
+	}
+	return keyedID(ctx, "klaviyo.profile", kind, who)
+}
 
 // options returns the options of a job queued now.
 func (cfg Config) options() queue.Options {

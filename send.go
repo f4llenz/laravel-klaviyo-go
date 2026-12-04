@@ -91,10 +91,14 @@ func Send(ctx context.Context, items ...Item) error {
 // whose mark cannot be written is refused and nothing is pushed; an Unsubscription is pushed and
 // the cache's error is reported.
 //
+// With Config.Debounce set, the job of a Profile waits that long, and a newer Queue call for the
+// same profile, found by its first identifier (ID, email, phone, external ID), replaces it. Use it
+// only when every call sends the whole profile: a replaced job is dropped without an event.
+//
 // Inside a database transaction the marks are written and the jobs pushed after the commit, and a
-// rollback writes and pushes nothing. An error at the commit is reported by the framework and not returned. A push that fails
-// partway may have queued the earlier items of the call. On the sync connection each job runs at
-// once, and Queue returns the first job's error and runs no later job.
+// rollback writes and pushes nothing. An error at the commit is reported by the framework and not
+// returned. A push that fails partway may have queued the earlier items of the call. On the sync
+// connection each job runs at once, and Queue returns the first job's error and runs no later job.
 func Queue(ctx context.Context, items ...Item) error {
 	c := From(ctx)
 	cfg := c.Config()
@@ -116,6 +120,14 @@ func Queue(ctx context.Context, items ...Item) error {
 	if _, err := crypt.From(ctx); err != nil {
 		return err
 	}
+	keys := make([]string, len(ps))
+	for i, p := range ps {
+		if p.st.Kind == KindProfile && cfg.Debounce > 0 {
+			if keys[i], err = debounceID(ctx, *p.st.Profile); err != nil {
+				return err
+			}
+		}
+	}
 	return db.AfterCommit(ctx, func(ctx context.Context) error {
 		var err error
 		jobs := make([]any, len(ps))
@@ -133,7 +145,11 @@ func Queue(ctx context.Context, items ...Item) error {
 			if err != nil {
 				return err
 			}
-			jobs[i] = Sync{Kind: p.st.Kind, Ref: p.st.ref(), Sealed: sealed, Options: cfg.options()}
+			job := Sync{Kind: p.st.Kind, Ref: p.st.ref(), Key: keys[i], Sealed: sealed, Options: cfg.options()}
+			if job.Key != "" {
+				job.Options.DebounceFor, job.Options.MaxWait = cfg.Debounce, 10*cfg.Debounce
+			}
+			jobs[i] = job
 		}
 		_, err = queue.OnConnection(cfg.Connection).OnQueue(cfg.Queue).Bulk(ctx, jobs...)
 		return err

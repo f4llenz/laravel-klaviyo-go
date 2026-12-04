@@ -236,6 +236,88 @@ func TestQueuePushes(t *testing.T) {
 	requests.AssertNothingSent()
 }
 
+func TestQueuePushesWithDebounce(t *testing.T) {
+	t.Parallel()
+	client, _ := workerApp(t, worker(func(cfg *klaviyo.Config) { cfg.Debounce = 10 * time.Second }))
+	_, fake := sealedJobs(t, client, validProfile(), validEvent(), validSubscription(), validUnsubscription())
+	pushed := fake.Pushed[klaviyo.Sync]()
+	if len(pushed) != 4 {
+		t.Fatalf("%d jobs, want 4", len(pushed))
+	}
+	for i, p := range pushed {
+		j := p.Job
+		debounced := j.Options.DebounceFor != 0 || j.Options.MaxWait != 0 || j.Key != "" || j.DebounceID() != ""
+		if i > 0 && debounced {
+			t.Errorf("job %d (%s) is debounced: %+v", i, j.Kind, j)
+		}
+	}
+	j := pushed[0].Job
+	if j.Options.DebounceFor != 10*time.Second || j.Options.MaxWait != 100*time.Second || len(j.Key) != 32 || j.DebounceID() != j.Key {
+		t.Errorf("profile job %+v, want DebounceFor 10s, MaxWait 100s and a debounce ID", j)
+	}
+	raw, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sentinels {
+		if strings.Contains(strings.ToLower(string(raw)), strings.ToLower(s)) {
+			t.Errorf("the debounced job's JSON holds %q", s)
+		}
+	}
+}
+
+// debounceIDs returns a function that queues one item on client and returns the debounce ID of
+// its job.
+func debounceIDs(t *testing.T, client *laraveltest.Client) func(klaviyo.Item) string {
+	fake := queuetest.New(client)
+	return func(item klaviyo.Item) string {
+		t.Helper()
+		if err := klaviyo.Queue(client.Context(), item); err != nil {
+			t.Fatalf("Queue: %v", err)
+		}
+		pushed := fake.Pushed[klaviyo.Sync]()
+		return pushed[len(pushed)-1].Job.DebounceID()
+	}
+}
+
+func TestDebounceID(t *testing.T) {
+	t.Parallel()
+	debounce := func(cfg *klaviyo.Config) { cfg.Debounce = time.Second }
+	client, _ := workerApp(t, worker(debounce))
+	const text = "x@example.org"
+	id := debounceIDs(t, client)
+	email := id(klaviyo.Profile{Email: piiEmail})
+	if len(email) != 32 || strings.Trim(email, "0123456789abcdef") != "" {
+		t.Errorf("debounce ID %q is not 32 hex characters", email)
+	}
+	if got := id(klaviyo.Profile{Email: "Zelda.QUUX@Example.org", FirstName: "Z"}); got != email {
+		t.Error("two spellings of one email's case give two IDs")
+	}
+	if got := id(klaviyo.Profile{Email: piiEmail, Phone: piiPhone, ExternalID: "ext-7"}); got != email {
+		t.Error("the email is not the identifier that counts after the ID")
+	}
+	if got := id(klaviyo.Profile{ID: testProfile, Email: piiEmail}); got == email {
+		t.Error("the profile ID does not come first")
+	}
+	if id(klaviyo.Profile{Email: "other@example.org"}) == email {
+		t.Error("two people share an ID")
+	}
+	seen := map[string]bool{}
+	for _, p := range []klaviyo.Profile{{ID: text}, {Email: text}, {Phone: "+15005550006"}, {ExternalID: "+15005550006"}, {ExternalID: text}} {
+		seen[id(p)] = true
+	}
+	if len(seen) != 5 {
+		t.Errorf("%d IDs for one text under different types, want 5", len(seen))
+	}
+	other, _ := workerApp(t, worker(debounce))
+	if debounceIDs(t, other)(klaviyo.Profile{Email: piiEmail}) == email {
+		t.Error("two application keys give one ID")
+	}
+	if id(validEvent()) != "" {
+		t.Error("an event has a debounce ID")
+	}
+}
+
 func TestQueueUnderTheKillSwitch(t *testing.T) {
 	t.Parallel()
 	client, requests := workerApp(t, worker(), laraveltest.Env(map[string]string{"KLAVIYO_PRIVATE_API_KEY": testKey, "KLAVIYO_ENABLED": "false"}))
@@ -286,23 +368,30 @@ func TestQueueMistypedConnection(t *testing.T) {
 
 func TestProfileJobPushesListJobs(t *testing.T) {
 	t.Parallel()
-	client, requests := workerApp(t, worker())
-	requests.Respond(apiURL, imported(201))
-	jobs, fake := sealedJobs(t, client, profileWith(func(p *klaviyo.Profile) { p.Lists = []string{"LIST1", "LIST2"} }))
-	client.Attempt(jobs[0]).AssertSucceeded()
-	requests.AssertSentCount(1)
-	pushed := fake.Pushed[klaviyo.Sync]()
-	if len(pushed) != 3 {
-		t.Fatalf("%d jobs, want the profile and two list jobs", len(pushed))
-	}
-	for i, p := range pushed[1:] {
-		want := klaviyo.Sync{Kind: klaviyo.KindList, Ref: "user-7", ProfileID: testProfile, ListID: []string{"LIST1", "LIST2"}[i], Options: jobs[0].Options}
-		if !reflect.DeepEqual(p.Job, want) {
-			t.Errorf("list job %d %+v\nwant       %+v", i, p.Job, want)
-		}
-		if p.Connection != "database" || p.Delay != 0 {
-			t.Errorf("list job %d on %s after %s, want the attempt's connection at once", i, p.Connection, p.Delay)
-		}
+	for name, debounce := range map[string]time.Duration{"debounce off": 0, "debounce on": 10 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, requests := workerApp(t, worker(debounced(debounce)))
+			requests.Respond(apiURL, imported(201))
+			jobs, fake := sealedJobs(t, client, profileWith(func(p *klaviyo.Profile) { p.Lists = []string{"LIST1", "LIST2"} }))
+			client.Attempt(jobs[0]).AssertSucceeded()
+			requests.AssertSentCount(1)
+			pushed := fake.Pushed[klaviyo.Sync]()
+			if len(pushed) != 3 {
+				t.Fatalf("%d jobs, want the profile and two list jobs", len(pushed))
+			}
+			options := jobs[0].Options
+			options.DebounceFor, options.MaxWait = 0, 0 // a list job is never debounced
+			for i, p := range pushed[1:] {
+				want := klaviyo.Sync{Kind: klaviyo.KindList, Ref: "user-7", ProfileID: testProfile, ListID: []string{"LIST1", "LIST2"}[i], Options: options}
+				if !reflect.DeepEqual(p.Job, want) {
+					t.Errorf("list job %d %+v\nwant       %+v", i, p.Job, want)
+				}
+				if p.Connection != "database" || p.Delay != 0 {
+					t.Errorf("list job %d on %s after %s, want the attempt's connection at once", i, p.Connection, p.Delay)
+				}
+			}
+		})
 	}
 }
 
@@ -326,6 +415,18 @@ func TestJobRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(job.JobOptions(), job.Options) {
 		t.Error("JobOptions() is not the job's Options")
+	}
+	if job.DebounceID() != "" || strings.Contains(string(raw), "Key") {
+		t.Errorf("a list job has a debounce ID: %s", raw)
+	}
+	profile := klaviyo.Sync{Kind: klaviyo.KindProfile, Ref: "user-7", Key: "0123456789abcdef0123456789abcdef", Sealed: "sealed",
+		Options: queue.Options{DebounceFor: 10 * time.Second, MaxWait: 100 * time.Second}}
+	if raw, err = json.Marshal(profile); err != nil {
+		t.Fatal(err)
+	}
+	back = klaviyo.Sync{}
+	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back, profile) || back.DebounceID() != profile.Key {
+		t.Errorf("round trip %+v (%v), want %+v", back, err, profile)
 	}
 }
 
