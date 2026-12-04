@@ -90,7 +90,7 @@ and CI need no account. Check the key with [`klaviyo:check`](#klaviyocheck).
 | `KLAVIYO_ENABLED` | `Enabled` | `true` | The [kill switch](#the-kill-switch). `true` with no key stops the application at startup. |
 | `KLAVIYO_QUEUE_CONNECTION` | `Connection` | the default connection | The queue connection of queued items. A name that does not exist is an error from `Queue` that names this setting. |
 | `KLAVIYO_QUEUE` | `Queue` | the connection's queue | The queue of queued items. |
-| `KLAVIYO_DEBOUNCE` | `Debounce` | `0` (off) | Per-profile [debounce](#debounce), such as `10s`. Whole seconds, up to `1h`. |
+| `KLAVIYO_DEBOUNCE` | `Debounce` | `0` (off) | Per-profile [debounce](#debounce), such as `10s`. Whole seconds, up to `1h`, and shorter than `RetryFor`. |
 | | `Timeout` | `10s` | The limit of one request to Klaviyo, `1s` to `30s`. |
 | | `RetryFor` | `24h` | How long a queued job may be retried, `1m` to `24h`. |
 | | `MaxErrors` | `5` | Failed attempts after which a queued job fails for good. A wait that Klaviyo asked for does not count. |

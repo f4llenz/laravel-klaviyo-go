@@ -47,7 +47,7 @@ func Send(ctx context.Context, items ...Item) error {
 	if err != nil {
 		return err
 	}
-	if db.InTransaction(ctx) && slices.ContainsFunc(ps, func(p prepared) bool { return consentKind(p.st.Kind) }) {
+	if inTransaction(ctx) && slices.ContainsFunc(ps, func(p prepared) bool { return consentKind(p.st.Kind) }) {
 		return errConsentInTransaction
 	}
 	if c.recorded(ps, false) || cfg.PrivateKey == "" {
@@ -138,10 +138,10 @@ func Queue(ctx context.Context, items ...Item) error {
 			}
 		}
 	}
-	inTransaction := db.InTransaction(ctx)
+	deferred := inTransaction(ctx)
 	return db.AfterCommit(ctx, func(ctx context.Context) error {
 		err := push(ctx, cfg, ps, keys)
-		if err != nil && inTransaction {
+		if err != nil && deferred {
 			// The framework stops at the first failed after-commit step, which would skip a
 			// withdrawal queued later in the same transaction.
 			laravel.Report(ctx, err)
@@ -149,6 +149,13 @@ func Queue(ctx context.Context, items ...Item) error {
 		}
 		return err
 	})
+}
+
+// inTransaction reports whether ctx is inside a database transaction that db.AfterCommit waits for:
+// one that db.Outside leaves. A test harness's committed transaction, which runs after-commit work
+// at once and which Outside cannot leave, is not one.
+func inTransaction(ctx context.Context) bool {
+	return db.InTransaction(ctx) && db.From(ctx) != db.From(db.Outside(ctx))
 }
 
 // push writes the marks of the consent items, seals each item into its job and pushes the jobs.
@@ -302,7 +309,13 @@ func (c *Client) call(ctx context.Context, cfg Config, method, path string, para
 	if body == nil {
 		// A GET: no body and no Content-Type, whatever the application's client defaults hold.
 		req = req.Body(nil, "").BeforeSending(func(r *http.Request) error {
+			// The application's defaults may hold attachments, which Body does not clear.
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			r.Body, r.GetBody, r.ContentLength, r.TransferEncoding = nil, nil, 0, nil
 			r.Header.Del("Content-Type")
+			r.Header.Del("Content-Length")
 			return nil
 		})
 	} else {

@@ -6,6 +6,11 @@ import (
 	"time"
 )
 
+// NewListPushError returns a *ListPushError whose push failed with err.
+func NewListPushError(profileID string, listIDs []string, err error) *ListPushError {
+	return &ListPushError{ProfileID: profileID, ListIDs: listIDs, err: err}
+}
+
 // Prepared is one item as Send and Queue hand it on.
 type Prepared struct {
 	Item   Item   // the checked copy, with an event's UniqueID and Time filled in

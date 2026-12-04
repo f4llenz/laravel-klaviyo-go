@@ -514,6 +514,7 @@ func TestFailedMethod(t *testing.T) {
 	timeout := &queue.TimeoutError{Timeout: time.Minute}
 	panicked := &queue.PanicError{Value: "boom"}
 	listPush := &klaviyo.ListPushError{ProfileID: testProfile, ListIDs: []string{"B", "C"}}
+	listPushTimeout := klaviyo.NewListPushError(testProfile, []string{"B"}, timeout)
 	outlived := fmt.Errorf("queue: klaviyo.sync has run out of its RetryFor, so it won't be retried: %w", klaviyo.WaitError(50, klaviyo.SyncError("", "evt-1", api429)))
 
 	profile := klaviyo.Sync{Kind: klaviyo.KindProfile, Ref: "user-7"}
@@ -547,6 +548,8 @@ func TestFailedMethod(t *testing.T) {
 			&klaviyo.Failed{Kind: klaviyo.KindList, Ref: "user-7", ProfileID: testProfile, ListID: "Y6nRLr", Error: "klaviyo: Klaviyo answered 404", Status: 404, Err: &klaviyo.APIError{Status: 404}}},
 		{"list push", profile, listPush,
 			&klaviyo.Failed{Kind: klaviyo.KindProfile, Ref: "user-7", ProfileID: testProfile, Error: listPush.Error(), Err: listPush}},
+		{"list push that timed out", profile, listPushTimeout,
+			&klaviyo.Failed{Kind: klaviyo.KindProfile, Ref: "user-7", ProfileID: testProfile, Error: listPushTimeout.Error(), Err: listPushTimeout}},
 		{"run out of the window", event, outlived,
 			&klaviyo.Failed{Kind: klaviyo.KindEvent, Ref: "order-9", UniqueID: "evt-1", Error: outlived.Error(), Status: 429, Retryable: true, Err: api429}},
 		{"a list job's error inside its profile job", profile, klaviyo.ChildError(klaviyo.SyncError(testProfile, "", &klaviyo.APIError{Status: 404})), nil},

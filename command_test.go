@@ -1,6 +1,9 @@
 package klaviyo_test
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -117,6 +120,31 @@ func TestCheckCommand(t *testing.T) {
 			AssertErrorOutputContains("moves to another store during an outage").
 			AssertErrorOutputContains(cacheLine).
 			AssertErrorOutputContains("account AbC123")
+	})
+
+	t.Run("an attachment in the application defaults", func(t *testing.T) {
+		t.Parallel()
+		type seen struct {
+			body        []byte
+			contentType string
+			length      int64
+		}
+		got := make(chan seen, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			got <- seen{body, r.Header.Get("Content-Type"), r.ContentLength}
+			w.Header().Set("Content-Type", "application/vnd.api+json")
+			_, _ = io.WriteString(w, `{"data":[{"type":"account","id":"AbC123"}]}`)
+		}))
+		defer server.Close()
+		client := loopbackApp(t, server.URL, withCache(newSharedStore()),
+			httpDefaults(func(c *httpclient.Client) *httpclient.Client {
+				return c.Attach("file", httpclient.AttachData([]byte("MARKER-4774ch"), "a.txt"))
+			}))
+		client.Command("klaviyo:check").AssertSuccessful()
+		if r := <-got; len(r.body) != 0 || r.contentType != "" || r.length > 0 {
+			t.Errorf("the GET has %d bytes (%q), Content-Type %q, length %d; want no body", len(r.body), r.body, r.contentType, r.length)
+		}
 	})
 
 	t.Run("application defaults for the HTTP client", func(t *testing.T) {
