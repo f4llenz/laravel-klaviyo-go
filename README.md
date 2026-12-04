@@ -41,8 +41,9 @@ err := klaviyo.Queue(r, klaviyo.Subscription{
 [Consent](#consent) · [The order of consent writes](#the-order-of-consent-writes) ·
 [Phone numbers](#phone-numbers) · [Queueing](#queueing) · [Debounce](#debounce) ·
 [What a queued job stores](#what-a-queued-job-stores) · [Delivery events](#delivery-events) ·
-[Errors](#errors) · [Strict order](#strict-order) · [The sync connection](#the-sync-connection) ·
-[The kill switch](#the-kill-switch) · [HTTP client settings](#http-client-settings) ·
+[Errors](#errors) · [Fresh data on each attempt](#fresh-data-on-each-attempt) ·
+[The sync connection](#the-sync-connection) · [The kill switch](#the-kill-switch) ·
+[HTTP client settings](#http-client-settings) ·
 [Backfills](#backfills) · [Testing](#testing) · [`klaviyo:check`](#klaviyocheck) ·
 [Upgrading the API revision](#upgrading-the-api-revision) · [Not included](#not-included)
 
@@ -131,7 +132,9 @@ list add never changes consent: the profile keeps the status it has.
 - If a list job cannot be pushed, the profile job fails for good, so that the stored upsert is never
   sent again over a newer one. Its `Failed` event has a `*ListPushError` in `Err`, with
   `ProfileID` and `ListIDs`, the lists with no job. Queue `Profile{ID: e.ProfileID, Lists:
-  e.ListIDs}` to finish the work (see [Delivery events](#delivery-events)).
+  e.ListIDs}` to finish the work (see [Delivery events](#delivery-events)). Do not `queue:retry`
+  that failed profile job, alone or with `queue:retry all`: the failed record holds the original
+  upsert, which would be sent again over any newer data.
 
 A profile request body is at most 100,000 bytes, Klaviyo's limit.
 
@@ -225,11 +228,15 @@ What to know:
 
 - **A shared cache store.** The marks must be in a store that the web and worker processes share,
   such as `database` or `redis`. With the `memory` store in two processes the worker finds no mark
-  and sends every job: no protection. With the `discard` store nothing is kept at all.
-  `klaviyo:check` fails for `discard` and warns for `memory`.
+  and sends every job: no protection. With the `discard` store nothing is kept at all. The
+  `failover` store writes a mark to its next store during an outage, where a process that uses the
+  first store again does not see it: use one store. `klaviyo:check` fails for `discard` and warns
+  for `memory` and `failover`.
 - **48 hours.** A mark lives 48 hours after its last write. A consent job put back with
   `queue:retry` after that is sent as it was queued. Do not `queue:retry` consent jobs older than a
   day; send the current consent again.
+- **`cache:clear`.** Clearing the cache store erases the marks, so every consent job that waits then
+  runs unchecked. Do not clear the store that holds them while consent jobs wait.
 - **A write counts once it is made.** A subscribe that fails, or whose push fails, still stops an
   older unsubscribe that waits: the person's last word was "subscribe". The failed write is in
   `failed_jobs` or was returned to you, so your application knows that it did not arrive.
@@ -247,7 +254,10 @@ What to know:
   the cache in clear text. After `APP_KEY` changes, writes before and after the change are not
   linked.
 - **Transactions.** `Queue` inside `db.Transaction` writes the marks and pushes the jobs after the
-  commit; a rollback does neither. `Send` writes its mark at once, and it stays after a rollback.
+  commit; a rollback does neither. `Send` of a `Subscription` or an `Unsubscription` inside a
+  transaction returns an error that names `Queue`, and sends nothing: on the `database` cache store
+  its mark would join the transaction, and a rollback would erase a withdrawal that Klaviyo already
+  has. Use `Queue` there, or `Send` after the commit.
 
 ## Phone numbers
 
@@ -272,9 +282,10 @@ Klaviyo still decides whether a number is real and in a country your sending num
 
 - **Transactions.** Inside `db.Transaction` the jobs are pushed after the commit, and a rollback
   pushes nothing. An error at the commit (the push fails, or the cache refuses a subscription's mark)
-  is not returned: `Queue` returned nil before the commit, and the framework reports the error. The
-  data is committed and the job is not queued. Code that must know calls `Queue` after the
-  transaction.
+  is not returned: `Queue` returned nil before the commit, and the package reports the error with
+  `laravel.Report`. The data is committed and the job is not queued; the application's later
+  after-commit steps, such as another `Queue` call, still run. Code that must know calls `Queue`
+  after the transaction.
 - **A push that fails partway** may have queued the first items of the call. `Queue` returns the
   error and cannot say which. Calling again is safe for profiles and consent items, which set state,
   and for events with your own `UniqueID`.
@@ -375,7 +386,7 @@ laravel.Listen(func(ctx context.Context, e klaviyo.Failed) error {
 ```
 
 A listener's error never changes the outcome: the job reports it and succeeds, and `Send` finishes
-its items and returns a `*DispatchError`.
+its items and returns a `*DispatchError`. Its text is fixed; the listener's error is in `Err`.
 
 ## Errors
 
@@ -413,35 +424,45 @@ The framework's HTTP client logs each request at debug level: the method, the re
 transport error. For a redirect that cannot be read, that line quotes Klaviyo's `Location` value.
 Keep the HTTP client's debug level out of production logs.
 
-## Strict order
+## Fresh data on each attempt
 
-A job that fails with a 503 and waits can run after a newer job for the same profile, and send older
-data over newer. Debounce covers this only while its entry lives. An application that needs strict
-order queues its own job, which reads the model when it runs and calls `Send`:
+A queued `Profile` carries the data of its `Queue` call. A job that fails with a 503 and waits can
+run after a newer job for the same profile, and send older data over newer; debounce covers this
+only while its entry lives. A job of your own can read the row on each attempt instead and call
+`Send`, so every attempt sends the current data:
 
 ```go
 type syncCustomer struct {
 	Customer customer `queue:"model"`
 }
 
+func (syncCustomer) JobOptions() queue.Options {
+	return queue.Options{RetryFor: 24 * time.Hour, MaxErrors: 5, Backoff: []time.Duration{5 * time.Minute}}
+}
+
 func (j syncCustomer) Handle(ctx context.Context) error {
 	err := klaviyo.Send(ctx, klaviyo.Profile{Ref: fmt.Sprint(j.Customer.ID), Email: j.Customer.Email, FirstName: j.Customer.Name})
-	if api, ok := errors.AsType[*klaviyo.APIError](err); ok && api.Throttled() {
+	api, isAPI := errors.AsType[*klaviyo.APIError](err)
+	switch {
+	case isAPI && api.Throttled():
 		return queue.Release(max(api.RetryAfter, 15*time.Second))
-	}
-	if api, ok := errors.AsType[*klaviyo.APIError](err); ok && !api.Retryable() {
+	case isAPI && !api.Retryable(), errors.As(err, new(*klaviyo.ItemError)), errors.As(err, new(*klaviyo.PartialError)):
 		return queue.Fail(err)
 	}
 	return err
 }
 ```
 
+This does not order writes: two such jobs for one profile on two workers can each read the row and
+then deliver in either order. Strict order needs one job per profile at a time, for both the read
+and the request, such as a queue with a single worker.
+
 ## The sync connection
 
 On the `sync` connection `Queue` runs each job at once, and it differs from a queue in four ways:
 every failure is a single attempt with no `failed_jobs` row (the job's `Failed` runs and `Queue`
 returns the error); a 429 is returned, not waited out; inside `db.Transaction` the job runs at the
-commit, so its error is reported by the framework and `Queue` returns nil; and nothing is debounced.
+commit, so its error is reported and `Queue` returns nil; and nothing is debounced.
 `Queue` stops at the first failure: the later items of the call are not run. A profile's list jobs
 run inside the profile job, one after the other.
 
@@ -530,7 +551,7 @@ writes nothing to Klaviyo:
 
 - the kill switch is on, or there is no key: `klaviyo: sending is disabled`, exit code 1;
 - the cache store is `discard`: an error that names `CACHE_STORE`, exit code 1, no request;
-- the cache store is `memory`: a warning, then the check goes on;
+- the cache store is `memory` or `failover`: a warning, then the check goes on;
 - 200: the account ID and the API revision;
 - 403: a warning that the key has no `accounts:read` scope; exit code 0;
 - any other answer: the error, such as `klaviyo: Klaviyo answered 401`, exit code 1.

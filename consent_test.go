@@ -3,6 +3,7 @@ package klaviyo_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -538,22 +539,49 @@ func TestMarkValue(t *testing.T) {
 	}
 }
 
-func TestSendInsideARolledBackTransactionKeepsItsMark(t *testing.T) {
+// Send of a consent write inside a transaction is refused: on the database cache its mark would
+// join the transaction, and a rollback would erase a withdrawal that Klaviyo already has. The test
+// runs on CACHE_STORE=database and the database worker, where that happens.
+func TestSendOfConsentInsideATransaction(t *testing.T) {
 	t.Parallel()
-	client, requests := databaseApp(t, klaviyo.New())
-	requests.Respond(apiURL, accepted)
-	rollback := errors.New("roll back")
-	err := db.Transaction(client.Context(), func(ctx context.Context) error {
-		if err := klaviyo.Send(ctx, withdraw); err != nil {
-			t.Error(err)
-		}
-		return rollback
-	})
-	if !errors.Is(err, rollback) {
-		t.Fatal(err)
-	}
-	if _, unsub, found := markOf(t, client.Context(), klaviyo.ChannelEmailMarketing, piiEmail); !found || unsub == 0 {
-		t.Error("the rolled-back Send's mark is gone")
+	for _, rollBack := range []bool{true, false} {
+		t.Run(fmt.Sprint("roll back ", rollBack), func(t *testing.T) {
+			t.Parallel()
+			client, requests := databaseCacheApp(t, worker(slowRetry))
+			requests.Respond(subscribeURL, httpclienttest.NewSequence(httpclienttest.Status(503), httpclienttest.Status(202)))
+			requests.Respond(unsubscribeURL, httpclienttest.Status(202))
+			queueItems(t, client, grant)
+			work(t, client) // 503: the subscribe waits
+			rollback := errors.New("roll back")
+			err := db.Transaction(client.Context(), func(ctx context.Context) error {
+				for _, item := range []klaviyo.Item{withdraw, grant} {
+					if err := klaviyo.Send(ctx, validEvent(), item); err == nil || !strings.Contains(err.Error(), "use Queue") {
+						t.Errorf("Send of a %T: %v, want the error that names Queue", item, err)
+					}
+				}
+				if rollBack {
+					return rollback
+				}
+				return klaviyo.Queue(ctx, withdraw)
+			})
+			if rollBack != errors.Is(err, rollback) || !rollBack && err != nil {
+				t.Fatal(err)
+			}
+			requests.AssertSentCount(1) // nothing was sent from inside the transaction
+			client.Travel(61 * time.Second)
+			work(t, client)
+			client.AssertDatabaseCount("jobs", 0).AssertDatabaseCount("failed_jobs", 0)
+			// Rolled back: no withdrawal was made, so the waiting subscribe is sent. Committed: the
+			// queued withdrawal runs, and the older subscribe is left out.
+			last := "bulk-create-jobs"
+			if !rollBack {
+				last = "bulk-delete-jobs"
+			}
+			requests.AssertSentCount(2)
+			if url := requests.Sent()[1].URL; !strings.HasSuffix(url, last) {
+				t.Errorf("the second request is %s, want %s", url, last)
+			}
+		})
 	}
 }
 
@@ -707,6 +735,30 @@ func TestCacheDown(t *testing.T) {
 		requests.AssertNothingSent()
 		if out := log.String(); !strings.Contains(out, "klaviyo: the consent mark could not be written to the cache") || strings.Contains(out, marker) {
 			t.Errorf("the report must hold the package's text and not the store's:\n%s", out)
+		}
+	})
+
+	t.Run("a later call in the same transaction", func(t *testing.T) {
+		t.Parallel()
+		store := newSharedStore()
+		var log syncBuffer
+		client, requests, _ := consentApp(t, nil, withCache(store), logTo(&log))
+		requests.Respond(apiURL, accepted)
+		store.fail.Store(true)
+		err := db.Transaction(client.Context(), func(ctx context.Context) error {
+			return errors.Join(klaviyo.Queue(ctx, grant), klaviyo.Queue(ctx, withdraw))
+		})
+		if err != nil {
+			t.Fatalf("Transaction: %v, want nil", err)
+		}
+		client.AssertDatabaseCount("jobs", 1) // the withdrawal, after the refused subscription
+		work(t, client)
+		requests.AssertSentCount(1)
+		if url := requests.Sent()[0].URL; !strings.HasSuffix(url, "bulk-delete-jobs") {
+			t.Errorf("the request is %s, want the unsubscribe", url)
+		}
+		if out := log.String(); !strings.Contains(out, "klaviyo: the consent mark could not be written to the cache") {
+			t.Errorf("the subscription's error was not reported:\n%s", out)
 		}
 	})
 }

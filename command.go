@@ -34,6 +34,8 @@ func (checkCommand) Run(ctx context.Context, c *console.Console) error {
 		return fmt.Errorf("klaviyo: cache store `%s` keeps nothing, so the consent marks and debounce cannot work; set CACHE_STORE to a shared store, such as `database`", store)
 	case *cache.MemoryStore:
 		c.Warnf("Cache store `%s` only reaches this process, so a worker in another process sees no consent mark and no debounce. Set CACHE_STORE to a shared store, such as `database`.", store)
+	case *cache.FailoverStore:
+		c.Warnf("Cache store `%s` moves to another store during an outage, so a consent mark written there can be missed once the first store is back. Set CACHE_STORE to one shared store, such as `database`.", store)
 	}
 	res, err := client.call(ctx, cfg, http.MethodGet, "/api/accounts", nil, nil, http.StatusOK)
 	if api, ok := errors.AsType[*APIError](err); ok && api.Status == http.StatusForbidden {

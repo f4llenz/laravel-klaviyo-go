@@ -57,7 +57,7 @@ type Config struct {
 	// default is a single step: 5m.
 	Backoff []time.Duration
 	// Debounce is how long a queued profile waits for a newer one of the same profile:
-	// KLAVIYO_DEBOUNCE, in whole seconds up to 1h. Default 0: off.
+	// KLAVIYO_DEBOUNCE, in whole seconds up to 1h and shorter than RetryFor. Default 0: off.
 	Debounce time.Duration
 }
 
@@ -179,6 +179,10 @@ func (cfg *Config) validate() error {
 	}
 	if cfg.Debounce < 0 || cfg.Debounce > time.Hour || cfg.Debounce%time.Second != 0 {
 		return fmt.Errorf("the debounce time (KLAVIYO_DEBOUNCE) is %s: use 0, or whole seconds up to 1h", cfg.Debounce)
+	}
+	if cfg.Debounce > 0 && cfg.Debounce >= cfg.RetryFor {
+		// A debounced job waits that long before its first attempt, and the window counts from the push.
+		return fmt.Errorf("the debounce time (KLAVIYO_DEBOUNCE) is %s and the retry window (Config.RetryFor) is %s: the debounce time must be shorter", cfg.Debounce, cfg.RetryFor)
 	}
 	return nil
 }

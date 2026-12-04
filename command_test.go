@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go.laravel.com/cache"
+	"go.laravel.com/httpclient"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 
@@ -104,6 +105,31 @@ func TestCheckCommand(t *testing.T) {
 		warn, ok := strings.Index(out, "only reaches this process"), strings.Index(out, "account AbC123")
 		if warn < 0 || ok < warn || !strings.Contains(out, cacheLine) {
 			t.Errorf("output %q, want the warning naming CACHE_STORE, then the account", out)
+		}
+	})
+
+	t.Run("failover store", func(t *testing.T) {
+		t.Parallel()
+		store := cache.NewFailoverStore(newSharedStore(), newSharedStore())
+		client, requests := newApp(t, klaviyo.New(), laraveltest.Env(credentials), withCache(store))
+		requests.Respond(apiURL, account)
+		client.Command("klaviyo:check").AssertSuccessful().
+			AssertErrorOutputContains("moves to another store during an outage").
+			AssertErrorOutputContains(cacheLine).
+			AssertErrorOutputContains("account AbC123")
+	})
+
+	t.Run("application defaults for the HTTP client", func(t *testing.T) {
+		t.Parallel()
+		client, requests := newApp(t, klaviyo.New(), laraveltest.Env(credentials), withCache(newSharedStore()),
+			httpDefaults(func(c *httpclient.Client) *httpclient.Client {
+				return c.Body([]byte("app default body"), "application/json").Header("Content-Type", "application/json")
+			}))
+		requests.Respond(apiURL, account)
+		client.Command("klaviyo:check").AssertSuccessful()
+		requests.AssertSentCount(1)
+		if req := requests.Sent()[0]; len(req.Body) != 0 || req.Header.Get("Content-Type") != "" {
+			t.Errorf("the GET has body %q and Content-Type %q, want neither", req.Body, req.Header.Get("Content-Type"))
 		}
 	})
 }

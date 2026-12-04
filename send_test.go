@@ -642,8 +642,8 @@ func TestFailingListener(t *testing.T) {
 		err := klaviyo.Send(client.Context(), validEvent(), validProfile())
 		fake.AssertSentCount(2)
 		dispatch, ok := errors.AsType[*klaviyo.DispatchError](err)
-		if !ok || !errors.Is(err, errListener) || !strings.Contains(dispatch.Error(), "Klaviyo accepted the item") {
-			t.Fatalf("Send: %v, want a *DispatchError that wraps the listener's error", err)
+		if !ok || !errors.Is(err, errListener) || dispatch.Err == nil || dispatch.Error() != "klaviyo: Klaviyo accepted the item, but a Sent listener failed" {
+			t.Fatalf("Send: %v, want a *DispatchError with a fixed text that wraps the listener's error", err)
 		}
 		if n := len(d.all()); n != 2 {
 			t.Errorf("the listener ran %d times, want 2", n)
@@ -662,6 +662,36 @@ func TestFailingListener(t *testing.T) {
 			t.Fatalf("Send: %v, want both the 500 and a *DispatchError", err)
 		}
 	})
+}
+
+func TestDispatchErrorPrintsNoListenerText(t *testing.T) {
+	t.Parallel()
+	d := &deliveries{err: fmt.Errorf("could not record %s", piiEmail)}
+	client, _ := sendApp(t, accepted, d.option())
+	err := klaviyo.Send(client.Context(), validEvent())
+	if err == nil || strings.Contains(err.Error(), piiEmail) || !strings.Contains(fmt.Sprint(errors.Unwrap(err)), piiEmail) {
+		t.Errorf("Send: %v, want the fixed text, with the listener's error inside", err)
+	}
+}
+
+// A type of another package that embeds an item has its methods, but it is not an item.
+func TestEmbeddingTypeIsRefused(t *testing.T) {
+	t.Parallel()
+	type profile struct{ klaviyo.Profile }
+	type event struct{ klaviyo.Event }
+	type subscription struct{ klaviyo.Subscription }
+	type unsubscription struct{ klaviyo.Unsubscription }
+	items := []klaviyo.Item{profile{validProfile()}, event{validEvent()}, subscription{validSubscription()}, unsubscription{validUnsubscription()}}
+	client, requests := sendApp(t, accepted)
+	for _, item := range items {
+		for name, call := range map[string]func(context.Context, ...klaviyo.Item) error{"Send": klaviyo.Send, "Queue": klaviyo.Queue} {
+			itemErr, ok := errors.AsType[*klaviyo.ItemError](call(client.Context(), validEvent(), item))
+			if !ok || itemErr.Index != 1 || itemErr.Kind != "" || !strings.Contains(itemErr.Reason, "not a Profile, Event, Subscription or Unsubscription") {
+				t.Errorf("%s of a %T: %v, want an *ItemError for item 1", name, item, itemErr)
+			}
+		}
+	}
+	requests.AssertNothingSent()
 }
 
 // TestSendInsideTransaction pins the documented limit: Sent listeners wait for the commit, so a

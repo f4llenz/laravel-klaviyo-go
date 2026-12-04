@@ -214,8 +214,8 @@ type customer struct {
 
 func (customer) TableName() string { return "customers" }
 
-// syncCustomer is an application job that reads the customer when it runs, so a retry always sends
-// the current row.
+// syncCustomer is an application job that reads the customer on each attempt, so a retry sends the
+// current row.
 type syncCustomer struct {
 	Customer customer `queue:"model"`
 }
@@ -226,17 +226,18 @@ func (syncCustomer) JobOptions() queue.Options {
 
 func (j syncCustomer) Handle(ctx context.Context) error {
 	err := klaviyo.Send(ctx, klaviyo.Profile{Ref: fmt.Sprint(j.Customer.ID), Email: j.Customer.Email, FirstName: j.Customer.Name})
-	if api, ok := errors.AsType[*klaviyo.APIError](err); ok && api.Throttled() {
+	api, isAPI := errors.AsType[*klaviyo.APIError](err)
+	switch {
+	case isAPI && api.Throttled():
 		return queue.Release(max(api.RetryAfter, 15*time.Second))
-	}
-	if api, ok := errors.AsType[*klaviyo.APIError](err); ok && !api.Retryable() {
+	case isAPI && !api.Retryable(), errors.As(err, new(*klaviyo.ItemError)), errors.As(err, new(*klaviyo.PartialError)):
 		return queue.Fail(err)
 	}
 	return err
 }
 
-// A job of the application's own for strict order: it reads the model when it runs.
-func Example_strictOrder() {
+// A job of the application's own that reads the model on each attempt. It does not order writes.
+func Example_freshData() {
 	_ = func(ctx context.Context, c customer) error {
 		_, err := queue.Dispatch(ctx, syncCustomer{Customer: c})
 		return err

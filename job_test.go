@@ -512,6 +512,7 @@ func TestFailedMethod(t *testing.T) {
 	transportClient, _ := sendApp(t, httpclienttest.FailedConnection())
 	transport := klaviyo.Send(transportClient.Context(), validEvent())
 	timeout := &queue.TimeoutError{Timeout: time.Minute}
+	panicked := &queue.PanicError{Value: "boom"}
 	listPush := &klaviyo.ListPushError{ProfileID: testProfile, ListIDs: []string{"B", "C"}}
 	outlived := fmt.Errorf("queue: klaviyo.sync has run out of its RetryFor, so it won't be retried: %w", klaviyo.WaitError(50, klaviyo.SyncError("", "evt-1", api429)))
 
@@ -535,7 +536,9 @@ func TestFailedMethod(t *testing.T) {
 		{"transport", event, klaviyo.SyncError("", "evt-1", transport),
 			&klaviyo.Failed{Kind: klaviyo.KindEvent, Ref: "order-9", UniqueID: "evt-1", Error: "klaviyo: the request to Klaviyo failed", Retryable: true, Err: transport}},
 		{"attempt timeout", event, timeout,
-			&klaviyo.Failed{Kind: klaviyo.KindEvent, Ref: "order-9", Error: timeout.Error(), Err: timeout}},
+			&klaviyo.Failed{Kind: klaviyo.KindEvent, Ref: "order-9", Error: timeout.Error(), Retryable: true, Err: timeout}},
+		{"attempt panicked", event, panicked,
+			&klaviyo.Failed{Kind: klaviyo.KindEvent, Ref: "order-9", Error: panicked.Error(), Retryable: true, Err: panicked}},
 		{"disabled", profile, klaviyo.ErrDisabled,
 			&klaviyo.Failed{Kind: klaviyo.KindProfile, Ref: "user-7", Error: klaviyo.ErrDisabled.Error(), Err: klaviyo.ErrDisabled}},
 		{"unreadable", profile, klaviyo.ErrUnreadable,

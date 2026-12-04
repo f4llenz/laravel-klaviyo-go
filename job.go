@@ -259,7 +259,7 @@ func (j Sync) Failed(ctx context.Context, err error) error {
 		f.ProfileID, f.UniqueID, f.Err = cmp.Or(f.ProfileID, se.ProfileID), se.UniqueID, se.Err
 	}
 	if lp, ok := errors.AsType[*ListPushError](err); ok {
-		f.ProfileID, f.Err, f.Retryable = lp.ProfileID, lp, false
+		f.ProfileID, f.Err = lp.ProfileID, lp
 	}
 	if api, ok := errors.AsType[*APIError](err); ok {
 		f.Status = api.Status

@@ -281,8 +281,8 @@ func identifiers(id, email, phone, external string) error {
 
 // listID checks an ID that becomes a path segment or a resource ID.
 func listID(id string) error {
-	if id == "" || strings.ContainsAny(id, "/?# ") {
-		return reason("a list ID is empty or holds one of / ? # or a space")
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/?# ") {
+		return reason("a list ID is empty, . or .., or holds one of / ? # or a space")
 	}
 	return nil
 }
@@ -491,8 +491,12 @@ func prepare(ctx context.Context, items []Item) ([]prepared, error) {
 	out := make([]prepared, len(items))
 	for i, item := range items {
 		switch item.(type) {
+		case Profile, Event, Subscription, Unsubscription:
 		case nil, *Profile, *Event, *Subscription, *Unsubscription:
 			return nil, &ItemError{Index: i, Reason: "it is nil or a pointer: pass the item as a value"}
+		default:
+			// Another type that embeds one of the four has its methods, but not its stored form.
+			return nil, &ItemError{Index: i, Reason: "it is not a Profile, Event, Subscription or Unsubscription"}
 		}
 		p, err := prepareOne(item, now)
 		if err != nil {

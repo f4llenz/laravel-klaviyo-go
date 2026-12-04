@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -37,13 +38,20 @@ import (
 // the cache's error is reported.
 //
 // Inside a database transaction use Queue: the framework holds Sent listeners until the commit,
-// so their errors cannot reach Send's caller. A mark written by Send stays after a rollback.
+// so their errors cannot reach Send's caller. A Subscription or an Unsubscription is refused there:
+// its mark would roll back with the transaction after Klaviyo has the write.
 func Send(ctx context.Context, items ...Item) error {
 	c := From(ctx)
 	cfg := c.Config()
 	ps, err := prepare(ctx, items)
-	if err != nil || c.recorded(ps, false) || cfg.PrivateKey == "" {
+	if err != nil {
 		return err
+	}
+	if db.InTransaction(ctx) && slices.ContainsFunc(ps, func(p prepared) bool { return consentKind(p.st.Kind) }) {
+		return errConsentInTransaction
+	}
+	if c.recorded(ps, false) || cfg.PrivateKey == "" {
+		return nil
 	}
 	var listeners error
 	notify := func(e any) {
@@ -98,8 +106,8 @@ func Send(ctx context.Context, items ...Item) error {
 // only when every call sends the whole profile: a replaced job is dropped without an event.
 //
 // Inside a database transaction the marks are written and the jobs pushed after the commit, and a
-// rollback writes and pushes nothing. An error at the commit is reported by the framework and not
-// returned. A push that fails partway may have queued the earlier items of the call. On the sync
+// rollback writes and pushes nothing. An error at the commit is reported with laravel.Report and
+// not returned, and the application's later after-commit steps still run. A push that fails partway may have queued the earlier items of the call. On the sync
 // connection each job runs at once, and Queue returns the first job's error and runs no later job.
 func Queue(ctx context.Context, items ...Item) error {
 	c := From(ctx)
@@ -130,32 +138,45 @@ func Queue(ctx context.Context, items ...Item) error {
 			}
 		}
 	}
+	inTransaction := db.InTransaction(ctx)
 	return db.AfterCommit(ctx, func(ctx context.Context) error {
-		var err error
-		jobs := make([]any, len(ps))
-		for i, p := range ps {
-			if consentKind(p.st.Kind) {
-				// The marks are written here, at the commit, and the generations go into the seal.
-				if p.st.Gen, err = claim(ctx, p.st); err != nil {
-					return err
-				}
-				if p.raw, err = json.Marshal(p.st, json.Deterministic(true)); err != nil {
-					return &failure{text: "klaviyo: the item could not be encoded", cause: err}
-				}
-			}
-			sealed, err := crypt.EncryptString(ctx, string(p.raw))
-			if err != nil {
-				return err
-			}
-			job := Sync{Kind: p.st.Kind, Ref: p.st.ref(), Key: keys[i], Sealed: sealed, Options: cfg.options()}
-			if job.Key != "" {
-				job.Options.DebounceFor, job.Options.MaxWait = cfg.Debounce, 10*cfg.Debounce
-			}
-			jobs[i] = job
+		err := push(ctx, cfg, ps, keys)
+		if err != nil && inTransaction {
+			// The framework stops at the first failed after-commit step, which would skip a
+			// withdrawal queued later in the same transaction.
+			laravel.Report(ctx, err)
+			return nil
 		}
-		_, err = queue.OnConnection(cfg.Connection).OnQueue(cfg.Queue).Bulk(ctx, jobs...)
 		return err
 	})
+}
+
+// push writes the marks of the consent items, seals each item into its job and pushes the jobs.
+func push(ctx context.Context, cfg Config, ps []prepared, keys []string) error {
+	var err error
+	jobs := make([]any, len(ps))
+	for i, p := range ps {
+		if consentKind(p.st.Kind) {
+			// The marks are written here, at the commit, and the generations go into the seal.
+			if p.st.Gen, err = claim(ctx, p.st); err != nil {
+				return err
+			}
+			if p.raw, err = json.Marshal(p.st, json.Deterministic(true)); err != nil {
+				return &failure{text: "klaviyo: the item could not be encoded", cause: err}
+			}
+		}
+		sealed, err := crypt.EncryptString(ctx, string(p.raw))
+		if err != nil {
+			return err
+		}
+		job := Sync{Kind: p.st.Kind, Ref: p.st.ref(), Key: keys[i], Sealed: sealed, Options: cfg.options()}
+		if job.Key != "" {
+			job.Options.DebounceFor, job.Options.MaxWait = cfg.Debounce, 10*cfg.Debounce
+		}
+		jobs[i] = job
+	}
+	_, err = queue.OnConnection(cfg.Connection).OnQueue(cfg.Queue).Bulk(ctx, jobs...)
+	return err
 }
 
 // recorded hands the items to the installed recorder, if any, and reports whether it did.
@@ -278,7 +299,13 @@ func (c *Client) call(ctx context.Context, cfg Config, method, path string, para
 		Timeout(cfg.Timeout).
 		CheckRedirect(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }).
 		Retry(1)
-	if body != nil {
+	if body == nil {
+		// A GET: no body and no Content-Type, whatever the application's client defaults hold.
+		req = req.Body(nil, "").BeforeSending(func(r *http.Request) error {
+			r.Header.Del("Content-Type")
+			return nil
+		})
+	} else {
 		raw, err := encode(body)
 		if err != nil {
 			return nil, &failure{text: "klaviyo: the request could not be made", cause: err}
@@ -377,6 +404,12 @@ func classOf(err error) class {
 	if errors.Is(err, ErrUnexpectedAnswer) {
 		return classRetry
 	}
+	if _, ok := errors.AsType[*queue.TimeoutError](err); ok {
+		return classRetry // the worker retries an attempt that ran out of time
+	}
+	if _, ok := errors.AsType[*queue.PanicError](err); ok {
+		return classRetry // and one that panicked
+	}
 	return classPermanent
 }
 
@@ -447,11 +480,14 @@ type failure struct {
 func (e *failure) Error() string { return e.text }
 func (e *failure) Unwrap() error { return e.cause }
 
+// errConsentInTransaction is the error of Send for a consent write inside a database transaction.
+var errConsentInTransaction = errors.New("klaviyo: Send cannot write a Subscription or Unsubscription inside a database transaction: use Queue, which writes the consent mark and pushes the job after the commit, or Send after the commit")
+
 // DispatchError reports that Klaviyo accepted an item and a Sent listener then failed.
 type DispatchError struct{ Err error }
 
 func (e *DispatchError) Error() string {
-	return "klaviyo: Klaviyo accepted the item, but a Sent listener failed: " + e.Err.Error()
+	return "klaviyo: Klaviyo accepted the item, but a Sent listener failed"
 }
 
 func (e *DispatchError) Unwrap() error { return e.Err }

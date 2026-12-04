@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,6 +109,29 @@ func workerApp(t testing.TB, pkg *klaviyo.Package, with ...laraveltest.Option) (
 		Migrations: []db.Migration{queueTables},
 		Packages:   []laravel.Package{pkg},
 	}, append([]laraveltest.Option{laraveltest.RefreshDatabase, laraveltest.Queue("database"), laraveltest.Env(credentials)}, with...)...)
+	klaviyo.SetJitter(klaviyo.From(client.Context()), func() time.Duration { return 0 })
+	return client, httpclienttest.New(client).PreventStrayRequests()
+}
+
+// cacheTables creates the database cache's tables.
+var cacheTables = db.Migration{Name: "2026_12_03_000001_create_cache_tables", Run: cache.CreateTables}
+
+// databaseCacheApp is workerApp on a file database with CACHE_STORE=database, so the web code and
+// the worker share the cache in the database, as in production.
+func databaseCacheApp(t testing.TB, pkg *klaviyo.Package, with ...laraveltest.Option) (*laraveltest.Client, *httpclienttest.Fake) {
+	t.Helper()
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "app.sqlite")
+	cfg.Cache.Store = "database"
+	client := laraveltest.New(t, laravel.Options{
+		Config:     cfg,
+		Drivers:    []db.Driver{sqlite.Driver},
+		Migrations: []db.Migration{queueTables, cacheTables},
+		Packages:   []laravel.Package{pkg},
+	}, append([]laraveltest.Option{laraveltest.RefreshDatabase, laraveltest.Queue("database"), laraveltest.Env(credentials)}, with...)...)
+	if _, ok := cache.Memo(client.Context()).Store().(*cache.DatabaseStore); !ok {
+		t.Fatalf("the cache store is %T, want the database store", cache.Memo(client.Context()).Store())
+	}
 	klaviyo.SetJitter(klaviyo.From(client.Context()), func() time.Duration { return 0 })
 	return client, httpclienttest.New(client).PreventStrayRequests()
 }

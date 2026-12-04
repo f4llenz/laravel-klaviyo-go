@@ -379,6 +379,10 @@ func TestValidation(t *testing.T) {
 		{"list ID with a question mark", profileWith(func(p *klaviyo.Profile) { p.Lists = []string{"a?b"} }), "list ID"},
 		{"list ID with a hash", profileWith(func(p *klaviyo.Profile) { p.Lists = []string{"a#b"} }), "list ID"},
 		{"list ID with a space", profileWith(func(p *klaviyo.Profile) { p.Lists = []string{"a b"} }), "list ID"},
+		{"list ID .", profileWith(func(p *klaviyo.Profile) { p.Lists = []string{"."} }), "list ID"},
+		{"list ID ..", profileWith(func(p *klaviyo.Profile) { p.Lists = []string{".."} }), "list ID"},
+		{"list ID with dots", profileWith(func(p *klaviyo.Profile) { p.Lists = []string{"...", ".a"} }), ""},
+		{"subscription list ID ..", subscriptionWith(func(s *klaviyo.Subscription) { s.ListID = ".." }), "list ID"},
 		{"subscription list ID", subscriptionWith(func(s *klaviyo.Subscription) { s.ListID = "Y6nRLr" }), ""},
 		{"subscription list ID with a slash", subscriptionWith(func(s *klaviyo.Subscription) { s.ListID = "../x" }), "list ID"},
 
