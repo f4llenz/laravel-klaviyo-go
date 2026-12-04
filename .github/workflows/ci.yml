@@ -1,29 +1,35 @@
 name: CI
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  test:
+  ci:
+    uses: f4llenz/.github/.github/workflows/go-package.yml@main
+
+  extra:
+    name: package checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.27.x'
-          cache: false
-      - name: Verify module files
-        run: go mod tidy -diff
-      - run: go vet ./...
-      - run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
-      - name: Check formatting
-        run: out=$(gofmt -l .) && test -z "$out"
-      - run: go test -race -count=1 ./...
+          go-version-file: go.mod
       - name: Check that the package links no test package
         run: deps=$(go list -deps .) && { rc=0; printf '%s\n' "$deps" | grep -q -e '^go\.laravel\.com/[a-z]*test$' -e 'klaviyotest$' -e nyaruka -e laravel-phone-go || rc=$?; test "$rc" -eq 1; }
+
+  test:
+    # The required check. It passes only when every job above passed.
+    if: always()
+    needs: [ci, extra]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<<"$NEEDS"
