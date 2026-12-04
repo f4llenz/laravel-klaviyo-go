@@ -2,7 +2,7 @@
 
 All notable changes will be documented here.
 
-## Unreleased
+## v0.1.0 - 2026-12-03
 
 - First release, for Laravel Go `v0.2.0` and Klaviyo API revision `2026-10-15`. `Send` writes
   profiles, events, subscriptions and unsubscriptions to Klaviyo now, and `Queue` sends them from
