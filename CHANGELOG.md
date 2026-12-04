@@ -2,6 +2,13 @@
 
 All notable changes will be documented here.
 
+## v0.1.1 - 2026-12-04
+
+- Documentation only. The README links the Rust package and is shorter: the order of consent
+  writes, what a queued job stores, the sync connection, the kill switch, fresh data on each
+  attempt, HTTP client settings and the API revision move to `docs/operations.md`, with a summary
+  left in the README.
+
 ## v0.1.0 - 2026-12-03
 
 - First release, for Laravel Go `v0.2.0` and Klaviyo API revision `2026-10-15`. `Send` writes

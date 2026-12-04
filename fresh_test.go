@@ -11,8 +11,8 @@ import (
 	"go.laravel.com/queue"
 )
 
-// The job of the README's "Fresh data on each attempt" section, run on the database worker: it
-// waits out a 429, and an invalid item or a partial answer fails it on its first attempt.
+// The job of the "Fresh data on each attempt" section in docs/operations.md, run on the database
+// worker: it waits out a 429, and an invalid item or a partial answer fails it on its first attempt.
 func TestFreshDataJob(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
