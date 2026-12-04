@@ -129,8 +129,8 @@ func databaseCacheApp(t testing.TB, pkg *klaviyo.Package, with ...laraveltest.Op
 		Migrations: []db.Migration{queueTables, cacheTables},
 		Packages:   []laravel.Package{pkg},
 	}, append([]laraveltest.Option{laraveltest.RefreshDatabase, laraveltest.Queue("database"), laraveltest.Env(credentials)}, with...)...)
-	if _, ok := cache.Memo(client.Context()).Store().(*cache.DatabaseStore); !ok {
-		t.Fatalf("the cache store is %T, want the database store", cache.Memo(client.Context()).Store())
+	if _, ok := cache.From(client.Context()).Store().(*cache.DatabaseStore); !ok {
+		t.Fatalf("the cache store is %T, want the database store", cache.From(client.Context()).Store())
 	}
 	klaviyo.SetJitter(klaviyo.From(client.Context()), func() time.Duration { return 0 })
 	return client, httpclienttest.New(client).PreventStrayRequests()

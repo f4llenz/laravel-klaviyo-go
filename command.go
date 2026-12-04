@@ -29,7 +29,7 @@ func (checkCommand) Run(ctx context.Context, c *console.Console) error {
 		return ErrDisabled
 	}
 	store := config.From(ctx).Cache.Store
-	switch cache.Memo(ctx).Store().(type) {
+	switch cache.From(ctx).Store().(type) {
 	case cache.DiscardStore, *cache.DiscardStore:
 		return fmt.Errorf("klaviyo: cache store `%s` keeps nothing, so the consent marks and debounce cannot work; set CACHE_STORE to a shared store, such as `database`", store)
 	case *cache.MemoryStore:

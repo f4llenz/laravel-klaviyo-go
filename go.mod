@@ -2,7 +2,7 @@ module github.com/f4llenz/laravel-klaviyo-go
 
 go 1.27
 
-require go.laravel.com v0.1.2
+require go.laravel.com v0.2.0
 
 require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect

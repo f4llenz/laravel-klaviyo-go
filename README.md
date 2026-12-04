@@ -49,7 +49,7 @@ err := klaviyo.Queue(r, klaviyo.Subscription{
 
 ## Installation
 
-Requires Go 1.27 or newer. Built and tested with Laravel Go `go.laravel.com v0.1.2` and Klaviyo API
+Requires Go 1.27 or newer. Built and tested with Laravel Go `go.laravel.com v0.2.0` and Klaviyo API
 revision `2026-10-15`.
 
 ```sh

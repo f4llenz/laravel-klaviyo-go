@@ -432,8 +432,8 @@ func TestConcurrentWritersTakeDistinctGenerations(t *testing.T) {
 			Migrations: []db.Migration{{Name: "2026_12_03_000001_create_cache_tables", Run: cache.CreateTables}},
 		}, laraveltest.RefreshDatabase, laraveltest.Env(map[string]string{"KLAVIYO_PRIVATE_API_KEY": testKey}))
 		requests := httpclienttest.New(client).PreventStrayRequests().Respond(apiURL, accepted)
-		if _, ok := cache.Memo(client.Context()).Store().(*cache.DatabaseStore); !ok {
-			t.Fatalf("the cache store is %T, want the database store", cache.Memo(client.Context()).Store())
+		if _, ok := cache.From(client.Context()).Store().(*cache.DatabaseStore); !ok {
+			t.Fatalf("the cache store is %T, want the database store", cache.From(client.Context()).Store())
 		}
 		concurrentWriters(t, client)
 		requests.AssertSentCount(64)
