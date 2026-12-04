@@ -287,8 +287,10 @@ Klaviyo still decides whether a number is real and in a country your sending num
   after-commit steps, such as another `Queue` call, still run. Code that must know calls `Queue`
   after the transaction.
 - **A push that fails partway** may have queued the first items of the call. `Queue` returns the
-  error and cannot say which. Calling again is safe for profiles and consent items, which set state,
-  and for events with your own `UniqueID`.
+  error and cannot say which. Do not repeat the call as it was. Build profile and consent writes
+  again from the current state: a repeated consent write counts as a new write, so an old
+  subscription repeated after a newer withdrawal undoes the withdrawal. Events are safe to repeat
+  with your own `UniqueID`.
 - **The retry window.** A job is retried for `RetryFor` (at most 24 hours) after it was queued.
   A job keeps the window it was queued with, whatever the worker's settings are later. `queue:retry`
   gives a job a new window.
@@ -386,7 +388,8 @@ laravel.Listen(func(ctx context.Context, e klaviyo.Failed) error {
 ```
 
 A listener's error never changes the outcome: the job reports it and succeeds, and `Send` finishes
-its items and returns a `*DispatchError`. Its text is fixed; the listener's error is in `Err`.
+its items and returns a `*DispatchError`. Its text is fixed; the listener's error is in `Err`, so
+log the `*DispatchError`, not `Err`, when your listeners' errors can hold personal data.
 
 ## Errors
 
@@ -444,14 +447,20 @@ func (j syncCustomer) Handle(ctx context.Context) error {
 	err := klaviyo.Send(ctx, klaviyo.Profile{Ref: fmt.Sprint(j.Customer.ID), Email: j.Customer.Email, FirstName: j.Customer.Name})
 	api, isAPI := errors.AsType[*klaviyo.APIError](err)
 	switch {
+	case isAPI && api.RetryAfter > 0:
+		return queue.Release(api.RetryAfter)
 	case isAPI && api.Throttled():
-		return queue.Release(max(api.RetryAfter, 15*time.Second))
+		return queue.Release(15 * time.Second)
 	case isAPI && !api.Retryable(), errors.As(err, new(*klaviyo.ItemError)), errors.As(err, new(*klaviyo.PartialError)):
 		return queue.Fail(err)
 	}
 	return err
 }
 ```
+
+A 429 or 503 that names a wait is released for that wait. A release does not check the retry
+window: a job whose wait ends after `RetryFor` fails when the worker reserves it again, with no new
+request. The package's own jobs fail such a job at once, with Klaviyo's answer as the cause.
 
 This does not order writes: two such jobs for one profile on two workers can each read the row and
 then deliver in either order. Strict order needs one job per profile at a time, for both the read
@@ -485,14 +494,20 @@ sent.
 ## HTTP client settings
 
 Requests go through the framework's HTTP client, so your application's client defaults, such as
-hooks and extra headers, reach them. Three things are fixed by the package whatever the defaults
-say: the `Content-Type` is `application/vnd.api+json`, a request is sent once (no client retries,
-the job decides), and redirects are not followed, so the key never goes to another origin.
+hooks and extra headers, reach them. The package sets three things on each request: the
+`Content-Type` is `application/vnd.api+json`, a request is sent once (no client retries, the job
+decides), and redirects are not followed, so the key never goes to another origin. Your hooks run
+after the package's settings, so a hook that changes `Content-Type` wins; do not change it for
+Klaviyo requests. A default attachment makes every write fail, because the framework refuses a
+request that has both a body and attachments: put attachments on the requests that upload files.
+`klaviyo:check` sends a `GET` with no body.
 
 ## Backfills
 
-There is no backfill command. A loop over `Queue` is safe at any size, since a throttled job waits
-and comes back:
+There is no backfill command. A loop over `Queue` works at any size, since a throttled job waits
+and comes back. Each job must first run within `RetryFor` (24 hours by default) of its `Queue` call,
+or it fails with no request: queue a large backfill in chunks that your workers can start within the
+window.
 
 ```go
 for _, o := range orders {

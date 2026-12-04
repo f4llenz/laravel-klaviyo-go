@@ -187,7 +187,7 @@ func Example_errors() {
 		switch {
 		case err == nil:
 		case sent:
-			slog.WarnContext(ctx, "sent, but a listener failed", "err", listener.Err)
+			slog.WarnContext(ctx, "sent, but a listener failed", "err", listener)
 		case errors.As(err, &refused):
 			return fmt.Errorf("item %d is invalid: %s", refused.Index, refused.Reason)
 		case errors.As(err, &partial):
@@ -228,8 +228,10 @@ func (j syncCustomer) Handle(ctx context.Context) error {
 	err := klaviyo.Send(ctx, klaviyo.Profile{Ref: fmt.Sprint(j.Customer.ID), Email: j.Customer.Email, FirstName: j.Customer.Name})
 	api, isAPI := errors.AsType[*klaviyo.APIError](err)
 	switch {
+	case isAPI && api.RetryAfter > 0:
+		return queue.Release(api.RetryAfter)
 	case isAPI && api.Throttled():
-		return queue.Release(max(api.RetryAfter, 15*time.Second))
+		return queue.Release(15 * time.Second)
 	case isAPI && !api.Retryable(), errors.As(err, new(*klaviyo.ItemError)), errors.As(err, new(*klaviyo.PartialError)):
 		return queue.Fail(err)
 	}

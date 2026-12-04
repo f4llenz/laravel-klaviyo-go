@@ -10,7 +10,7 @@ they never call Klaviyo.
   `klaviyotest/example_test.go`. Change both.
 - Request bodies are written by hand from Klaviyo's OpenAPI file for the pinned revision. A change
   to a body changes its golden test in `item_test.go`, with the OpenAPI field names.
-- No error, log line or event field may hold text from Klaviyo's answer, the key, an email or a
-  phone. The tests search for sentinel values; add a sentinel test for a new error path.
+- No error text the package prints, log line it writes or delivery-event field that is serialised
+  may hold text from Klaviyo's answer, the key, an email or a phone. The tests search for sentinel values; add a sentinel test for a new error path.
 - Add a line to `CHANGELOG.md` under `## Unreleased`. Create that heading above the latest release if
   it is missing.
