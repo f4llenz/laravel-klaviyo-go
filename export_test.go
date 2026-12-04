@@ -3,6 +3,7 @@ package klaviyo
 import (
 	"context"
 	"encoding/json/v2"
+	"time"
 )
 
 // Prepared is one item as Send and Queue hand it on.
@@ -48,3 +49,17 @@ func Class(err error) string {
 // SetConfig changes the settings of one application's started client, as a later deployment or
 // the kill switch would.
 func SetConfig(c *Client, change func(cfg *Config)) { change(&c.cfg) }
+
+// SetJitter sets the random part of the waits of one application's client.
+func SetJitter(c *Client, jitter func() time.Duration) { c.jitter = jitter }
+
+// WaitError is the error a job returns to wait for seconds.
+func WaitError(seconds int64, err error) error { return &waitError{seconds: seconds, err: err} }
+
+// SyncError is the error of a job's failed request, with what the job knew of its item.
+func SyncError(profileID, uniqueID string, err error) error {
+	return &syncError{ProfileID: profileID, UniqueID: uniqueID, Err: err}
+}
+
+// ChildError is the error of a list job that ran inside its profile job.
+func ChildError(err error) error { return &childError{err: err} }

@@ -1,7 +1,9 @@
 package klaviyo_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"go.laravel.com/httpclient"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
 
 	klaviyo "github.com/f4llenz/laravel-klaviyo-go"
 )
@@ -72,6 +75,98 @@ func databaseApp(t testing.TB, pkg *klaviyo.Package, with ...laraveltest.Option)
 		Packages: []laravel.Package{pkg},
 	}, append([]laraveltest.Option{laraveltest.RefreshDatabase, laraveltest.Env(credentials)}, with...)...)
 	return client, httpclienttest.New(client).PreventStrayRequests()
+}
+
+// queueTables creates the database queue's tables.
+var queueTables = db.Migration{Name: "2026_12_03_000000_create_queue_tables", Run: func(ctx context.Context) error { return queue.CreateTables(ctx) }}
+
+// worker returns the package with the settings of a worker test: no back-off, so one worker run
+// makes every attempt of a failing job, then configure.
+func worker(configure ...func(cfg *klaviyo.Config)) *klaviyo.Package {
+	return klaviyo.New(append([]func(*klaviyo.Config){func(cfg *klaviyo.Config) { cfg.Backoff = nil }}, configure...)...)
+}
+
+// workerApp boots an application with the key on a fresh SQLite database whose default queue
+// connection is the database, one that delays jobs, with the HTTP fake. The random part of a
+// wait is zero.
+func workerApp(t testing.TB, pkg *klaviyo.Package, with ...laraveltest.Option) (*laraveltest.Client, *httpclienttest.Fake) {
+	t.Helper()
+	cfg := laraveltest.Config()
+	cfg.Database.URL = "sqlite::memory:"
+	client := laraveltest.New(t, laravel.Options{
+		Config:     cfg,
+		Drivers:    []db.Driver{sqlite.Driver},
+		Migrations: []db.Migration{queueTables},
+		Packages:   []laravel.Package{pkg},
+	}, append([]laraveltest.Option{laraveltest.RefreshDatabase, laraveltest.Queue("database"), laraveltest.Env(credentials)}, with...)...)
+	klaviyo.SetJitter(klaviyo.From(client.Context()), func() time.Duration { return 0 })
+	return client, httpclienttest.New(client).PreventStrayRequests()
+}
+
+// work runs the worker until no job is ready.
+func work(t testing.TB, client *laraveltest.Client) {
+	t.Helper()
+	client.Command("queue:work --stop-when-empty").AssertSuccessful()
+}
+
+// row is one row of the jobs or failed_jobs table, read as stored.
+type row struct {
+	Payload string `db:"payload"`
+}
+
+// payloads returns the raw payload column of table.
+func payloads(t testing.TB, client *laraveltest.Client, table string) []string {
+	t.Helper()
+	rows, err := db.Table(table).Select("payload").Get[row](client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.Payload
+	}
+	return out
+}
+
+// failedErrors returns the error column of failed_jobs.
+func failedErrors(t testing.TB, client *laraveltest.Client) []string {
+	t.Helper()
+	rows, err := db.Table("failed_jobs").Select("error").Get[struct {
+		Error string `db:"error"`
+	}](client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.Error
+	}
+	return out
+}
+
+// logTo sends the application's log, at debug level, to buf.
+func logTo(buf *syncBuffer) laraveltest.Option {
+	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Logger = slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+}
+
+// syncBuffer is a bytes.Buffer that the application's goroutines may write together.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // imported answers an upsert as Klaviyo does: the profile with its ID.

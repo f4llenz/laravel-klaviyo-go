@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/url"
 	"slices"
@@ -64,7 +65,8 @@ type Package struct{ configure []func(cfg *Config) }
 
 // Client is the package's service in one application.
 type Client struct {
-	cfg Config
+	cfg    Config
+	jitter func() time.Duration // the random part of a wait, 0 to 5s
 }
 
 // New returns the package. Each configure function changes the settings read from the environment.
@@ -102,7 +104,8 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		}
 		cfg.Enabled = false
 	}
-	app.Services(&Client{cfg: cfg})
+	app.Services(&Client{cfg: cfg, jitter: func() time.Duration { return rand.N(5 * time.Second) }})
+	app.Jobs(Sync{})
 	return nil
 }
 

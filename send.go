@@ -11,8 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/httpclient"
+	"go.laravel.com/queue"
 )
 
 // Send sends the items to Klaviyo now, in order: one request for each item, and one more for each
@@ -36,7 +39,7 @@ func Send(ctx context.Context, items ...Item) error {
 		return err
 	}
 	var listeners error
-	dispatch := func(e any) {
+	notify := func(e any) {
 		if err := event.Dispatch(ctx, e); err != nil {
 			listeners = errors.Join(listeners, err)
 		}
@@ -47,7 +50,7 @@ func Send(ctx context.Context, items ...Item) error {
 		}
 		err := ErrDisabled
 		if cfg.Enabled {
-			err = c.sendOne(ctx, cfg, p.st, dispatch)
+			err = c.sendOne(ctx, cfg, p.st, notify)
 		}
 		if err != nil {
 			if listeners != nil {
@@ -62,19 +65,67 @@ func Send(ctx context.Context, items ...Item) error {
 	return nil
 }
 
+// Queue checks the items and pushes one Sync job for each onto the queue. A job holds its item
+// sealed with the application key; the private key is read when it runs. An invalid item is an
+// *ItemError and nothing is queued.
+//
+// Without a private key Queue checks the items and queues nothing. Under the kill switch profiles
+// and events are checked and dropped, and the jobs of a Subscription or an Unsubscription are
+// pushed: a worker under the switch fails them with ErrDisabled, and queue:retry sends them once
+// the switch is off.
+//
+// Inside a database transaction the jobs are pushed after the commit, and a rollback pushes
+// nothing. An error at the commit is reported by the framework and not returned. A push that fails
+// partway may have queued the earlier items of the call. On the sync connection each job runs at
+// once, and Queue returns the first job's error and runs no later job.
+func Queue(ctx context.Context, items ...Item) error {
+	c := From(ctx)
+	cfg := c.Config()
+	ps, err := prepare(ctx, items)
+	if err != nil || cfg.PrivateKey == "" {
+		return err
+	}
+	if !cfg.Enabled {
+		ps = slices.DeleteFunc(ps, func(p prepared) bool { return !consentKind(p.st.Kind) })
+		if len(ps) == 0 {
+			return nil
+		}
+	}
+	if cfg.Connection != "" {
+		if err := queue.From(ctx).CheckConnection(cfg.Connection); err != nil {
+			return fmt.Errorf("klaviyo: the queue connection (KLAVIYO_QUEUE_CONNECTION) %q can't be used: %w", cfg.Connection, err)
+		}
+	}
+	if _, err := crypt.From(ctx); err != nil {
+		return err
+	}
+	return db.AfterCommit(ctx, func(ctx context.Context) error {
+		jobs := make([]any, len(ps))
+		for i, p := range ps {
+			sealed, err := crypt.EncryptString(ctx, string(p.raw))
+			if err != nil {
+				return err
+			}
+			jobs[i] = Sync{Kind: p.st.Kind, Ref: p.st.ref(), Sealed: sealed, Options: cfg.options()}
+		}
+		_, err := queue.OnConnection(cfg.Connection).OnQueue(cfg.Queue).Bulk(ctx, jobs...)
+		return err
+	})
+}
+
 // sendOne delivers one item and, for a profile, adds it to its lists. It dispatches Sent after
 // each accepted request.
-func (c *Client) sendOne(ctx context.Context, cfg Config, st stored, dispatch func(any)) error {
+func (c *Client) sendOne(ctx context.Context, cfg Config, st stored, notify func(any)) error {
 	rc, err := c.deliver(ctx, cfg, st)
 	if err != nil {
 		return err
 	}
-	dispatch(Sent{Kind: st.Kind, Ref: st.ref(), ProfileID: rc.profileID, Created: rc.created, UniqueID: st.uniqueID()})
+	notify(Sent{Kind: st.Kind, Ref: st.ref(), ProfileID: rc.profileID, Created: rc.created, UniqueID: st.uniqueID()})
 	for _, list := range st.lists() {
 		if err := c.addToList(ctx, cfg, rc.profileID, list); err != nil {
 			return err
 		}
-		dispatch(Sent{Kind: KindList, Ref: st.ref(), ProfileID: rc.profileID, ListID: list})
+		notify(Sent{Kind: KindList, Ref: st.ref(), ProfileID: rc.profileID, ListID: list})
 	}
 	return nil
 }
