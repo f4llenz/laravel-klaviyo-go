@@ -29,8 +29,14 @@ import (
 // An event without a UniqueID gets one for this call only: a caller that may repeat a call after
 // an error sets Event.UniqueID itself, so that Klaviyo drops the events it already has.
 //
+// A Subscription or an Unsubscription first writes the consent mark of each of its channels in the
+// application's cache, also under the kill switch, so that a queued write of the other kind that
+// runs later leaves those channels out. The mark stays when the request fails. A Subscription whose
+// mark cannot be written is refused with the cache's error as cause; an Unsubscription is sent, and
+// the cache's error is reported.
+//
 // Inside a database transaction use Queue: the framework holds Sent listeners until the commit,
-// so their errors cannot reach Send's caller.
+// so their errors cannot reach Send's caller. A mark written by Send stays after a rollback.
 func Send(ctx context.Context, items ...Item) error {
 	c := From(ctx)
 	cfg := c.Config()
@@ -48,9 +54,14 @@ func Send(ctx context.Context, items ...Item) error {
 		if !cfg.Enabled && !consentKind(p.st.Kind) {
 			continue // the kill switch drops what is not a consent write
 		}
-		err := ErrDisabled
-		if cfg.Enabled {
-			err = c.sendOne(ctx, cfg, p.st, notify)
+		// A consent write is marked before its request, so that a queued opposite write that runs
+		// later leaves its channels out. The mark stays whatever happens next.
+		_, err := claim(ctx, p.st)
+		if err == nil {
+			err = ErrDisabled
+			if cfg.Enabled {
+				err = c.sendOne(ctx, cfg, p.st, notify)
+			}
 		}
 		if err != nil {
 			if listeners != nil {
@@ -74,8 +85,14 @@ func Send(ctx context.Context, items ...Item) error {
 // pushed: a worker under the switch fails them with ErrDisabled, and queue:retry sends them once
 // the switch is off.
 //
-// Inside a database transaction the jobs are pushed after the commit, and a rollback pushes
-// nothing. An error at the commit is reported by the framework and not returned. A push that fails
+// The consent marks of a Subscription or an Unsubscription are written just before the push, and
+// the job carries their generations: when it runs, it leaves out each channel for which the
+// application has since made a write of the other kind, and dispatches Superseded. A Subscription
+// whose mark cannot be written is refused and nothing is pushed; an Unsubscription is pushed and
+// the cache's error is reported.
+//
+// Inside a database transaction the marks are written and the jobs pushed after the commit, and a
+// rollback writes and pushes nothing. An error at the commit is reported by the framework and not returned. A push that fails
 // partway may have queued the earlier items of the call. On the sync connection each job runs at
 // once, and Queue returns the first job's error and runs no later job.
 func Queue(ctx context.Context, items ...Item) error {
@@ -100,15 +117,25 @@ func Queue(ctx context.Context, items ...Item) error {
 		return err
 	}
 	return db.AfterCommit(ctx, func(ctx context.Context) error {
+		var err error
 		jobs := make([]any, len(ps))
 		for i, p := range ps {
+			if consentKind(p.st.Kind) {
+				// The marks are written here, at the commit, and the generations go into the seal.
+				if p.st.Gen, err = claim(ctx, p.st); err != nil {
+					return err
+				}
+				if p.raw, err = json.Marshal(p.st, json.Deterministic(true)); err != nil {
+					return &failure{text: "klaviyo: the item could not be encoded", cause: err}
+				}
+			}
 			sealed, err := crypt.EncryptString(ctx, string(p.raw))
 			if err != nil {
 				return err
 			}
 			jobs[i] = Sync{Kind: p.st.Kind, Ref: p.st.ref(), Sealed: sealed, Options: cfg.options()}
 		}
-		_, err := queue.OnConnection(cfg.Connection).OnQueue(cfg.Queue).Bulk(ctx, jobs...)
+		_, err = queue.OnConnection(cfg.Connection).OnQueue(cfg.Queue).Bulk(ctx, jobs...)
 		return err
 	})
 }

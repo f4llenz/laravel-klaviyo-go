@@ -60,6 +60,18 @@ func (j Sync) Handle(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if consentKind(st.Kind) {
+		dropped, err := supersede(ctx, &st)
+		if err != nil {
+			return err
+		}
+		if len(dropped) > 0 {
+			dispatch(ctx, Superseded{Kind: j.Kind, Ref: j.Ref, Channels: dropped})
+			if !st.anyChannel() {
+				return queue.Delete()
+			}
+		}
+	}
 	rc, err := c.deliver(ctx, cfg, st)
 	if err != nil {
 		return c.settle(ctx, &syncError{ProfileID: rc.profileID, UniqueID: st.uniqueID(), Err: err})
@@ -119,6 +131,12 @@ func (st stored) complete() bool {
 		return st.Unsubscribe != nil
 	}
 	return false
+}
+
+// anyChannel reports whether a stored consent item still names a channel.
+func (st stored) anyChannel() bool {
+	channels, _ := st.channels()
+	return len(channels) > 0
 }
 
 // maxWait is the longest wait a job asks the worker for. SQS hides a received message for at most

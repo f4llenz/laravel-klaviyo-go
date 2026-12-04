@@ -3,12 +3,21 @@ package klaviyo_test
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/cache"
+	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/httpclient"
@@ -258,4 +267,115 @@ func validSubscription() klaviyo.Subscription {
 // validUnsubscription withdraws email and SMS marketing.
 func validUnsubscription() klaviyo.Unsubscription {
 	return klaviyo.Unsubscription{Ref: "consent-2", Email: piiEmail, Phone: piiPhone, EmailMarketing: true, SMSMarketing: true}
+}
+
+// withCache makes store the application's cache store.
+func withCache(store cache.Store) laraveltest.Option {
+	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) { options.Cache = store })
+}
+
+// errCacheDown is the error of a sharedStore that is down. Its text holds a marker that no report
+// may print.
+var errCacheDown = errors.New("cache down: MARKER-c4ch3")
+
+// sharedStore is a store that is neither the memory store nor the discard store by type, as a
+// database or redis store is not. It can fail for the consent marks only, and it records what is
+// written to them.
+type sharedStore struct {
+	*cache.MemoryStore
+	fail    atomic.Bool
+	mu      sync.Mutex
+	written []string // keys and values of the consent marks
+	other   []string // the consent keys changed other than by a compare-and-swap
+}
+
+func newSharedStore() *sharedStore { return &sharedStore{MemoryStore: cache.NewMemoryStore()} }
+
+func (s *sharedStore) consent(key string) bool { return strings.Contains(key, "klaviyo:consent:") }
+
+func (s *sharedStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.fail.Load() && s.consent(key) {
+		return nil, errCacheDown
+	}
+	return s.MemoryStore.Get(ctx, key)
+}
+
+func (s *sharedStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
+	if s.consent(key) {
+		if s.fail.Load() {
+			return false, errCacheDown
+		}
+		s.mu.Lock()
+		s.written = append(s.written, key, string(value))
+		s.mu.Unlock()
+	}
+	return s.MemoryStore.CompareAndSwap(ctx, key, old, value, ttl)
+}
+
+func (s *sharedStore) note(key string) {
+	if s.consent(key) {
+		s.mu.Lock()
+		s.other = append(s.other, key)
+		s.mu.Unlock()
+	}
+}
+
+func (s *sharedStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	s.note(key)
+	return s.MemoryStore.Put(ctx, key, value, ttl)
+}
+
+func (s *sharedStore) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
+	s.note(key)
+	return s.MemoryStore.Increment(ctx, key, by)
+}
+
+func (s *sharedStore) Forget(ctx context.Context, key string) error {
+	s.note(key)
+	return s.MemoryStore.Forget(ctx, key)
+}
+
+// writes returns the keys and values written to the consent marks.
+func (s *sharedStore) writes() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.written, "\n")
+}
+
+// markKey computes the cache key of a consent mark, by the documented rule.
+func markKey(t testing.TB, ctx context.Context, channel klaviyo.Channel, address string) string {
+	t.Helper()
+	enc, err := crypt.From(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, enc.Keys()[0])
+	mac.Write([]byte("klaviyo.consent\x00" + string(channel) + "\x00" + address))
+	return "klaviyo:consent:" + hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// markOf returns the generations of a consent mark, and whether it exists.
+func markOf(t testing.TB, ctx context.Context, channel klaviyo.Channel, address string) (sub, unsub int64, found bool) {
+	t.Helper()
+	raw, found, err := cache.Get[string](ctx, markKey(t, ctx, channel, address))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		a, b, ok := strings.Cut(raw, ":")
+		if !ok {
+			t.Fatalf("mark %q is not two numbers", raw)
+		}
+		sub, unsub = mustInt(t, a), mustInt(t, b)
+	}
+	return sub, unsub, found
+}
+
+func mustInt(t testing.TB, s string) int64 {
+	t.Helper()
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		t.Fatalf("%q is not a number", s)
+	}
+	return n
 }

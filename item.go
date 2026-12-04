@@ -473,6 +473,8 @@ type stored struct {
 	Subscribe   *Subscription   `json:",omitzero"`
 	Unsubscribe *Unsubscription `json:",omitzero"`
 	Props       jsontext.Value  `json:",omitzero"`
+	// Gen is the generation of a queued consent write for each channel whose mark it wrote.
+	Gen map[Channel]int64 `json:",omitzero"`
 }
 
 // prepared is one item of a Send or Queue call after the entry checks.
