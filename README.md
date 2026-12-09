@@ -47,8 +47,11 @@ err := klaviyo.Queue(r, klaviyo.Subscription{
 
 ## Installation
 
-Requires Go 1.27 or newer. Built and tested with Laravel Go `go.laravel.com v0.2.0` and Klaviyo API
+Requires Go 1.27 or newer. Built and tested with Laravel Go `go.laravel.com v0.3.0` and Klaviyo API
 revision `2026-10-15`.
+
+On Laravel Go `v0.2.0`, use v0.1.1: `go get github.com/f4llenz/laravel-klaviyo-go@v0.1.1`. Later
+versions require `go.laravel.com v0.3.0`.
 
 ```sh
 go get github.com/f4llenz/laravel-klaviyo-go

@@ -2,6 +2,11 @@
 
 All notable changes will be documented here.
 
+## Unreleased
+
+- Requires Laravel Go `go.laravel.com v0.3.0` (was `v0.2.0`). No API change in this package. The
+  README says to use v0.1.1 on Laravel Go `v0.2.0`.
+
 ## v0.1.1 - 2026-12-04
 
 - Documentation only. The README links the Rust package and is shorter: the order of consent
