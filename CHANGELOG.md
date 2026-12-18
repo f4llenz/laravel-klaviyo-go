@@ -4,8 +4,10 @@ All notable changes will be documented here.
 
 ## Unreleased
 
-- Requires Laravel Go `go.laravel.com v0.3.0` (was `v0.2.0`). No API change in this package. The
+- Requires Laravel Go `go.laravel.com v0.4.0` (was `v0.2.0`). No API change in this package. The
   README says to use v0.1.1 on Laravel Go `v0.2.0`.
+- Requires `golang.org/x/net v0.64.0`, which fixes GO-2026-7051 (excessive CPU in IDNA processing,
+  reached through the HTTP client).
 
 ## v0.1.1 - 2026-12-04
 
