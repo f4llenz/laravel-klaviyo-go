@@ -47,11 +47,11 @@ err := klaviyo.Queue(r, klaviyo.Subscription{
 
 ## Installation
 
-Requires Go 1.27 or newer. Built and tested with Laravel Go `go.laravel.com v0.4.0` and Klaviyo API
+Requires Go 1.27 or newer. Built and tested with Laravel Go `go.laravel.com v0.7.0` and Klaviyo API
 revision `2026-10-15`.
 
-On Laravel Go `v0.2.0`, use v0.1.1: `go get github.com/f4llenz/laravel-klaviyo-go@v0.1.1`. Later
-versions require `go.laravel.com v0.4.0`.
+On Laravel Go `v0.4.0`, use v0.2.0: `go get github.com/f4llenz/laravel-klaviyo-go@v0.2.0`. On
+`v0.2.0`, use v0.1.1. Later versions require `go.laravel.com v0.7.0`.
 
 ```sh
 go get github.com/f4llenz/laravel-klaviyo-go
@@ -249,6 +249,10 @@ Klaviyo still decides whether a number is real and in a country your sending num
   again from the current state: a repeated consent write counts as a new write, so an old
   subscription repeated after a newer withdrawal undoes the withdrawal. Events are safe to repeat
   with your own `UniqueID`.
+- **A lost database connection.** On a `database` queue connection, the framework repeats an insert
+  once when the connection drops, so a job can be queued twice. Both copies hold the same item:
+  Klaviyo drops the second event by its unique ID, and a profile, list or consent write can be sent
+  twice.
 - **The retry window.** A job is retried for `RetryFor` (at most 24 hours) after it was queued.
   A job keeps the window it was queued with, whatever the worker's settings are later. `queue:retry`
   gives a job a new window.
@@ -306,10 +310,10 @@ pushed with no delay. A profile is the same when its first identifier is: `ID`, 
 
 A job holds its item sealed with the application key. In clear text it holds only the kind, your
 `Ref`, the job options, the keyed debounce ID of a debounced profile, and the profile and list IDs
-of a list job. Your application's log context also travels in clear text. See [What a queued job
-stores](docs/operations.md#what-a-queued-job-stores) for the log context, `APP_KEY` rotation and
-failed jobs. For the `sync` connection, the kill switch, a job of your own that reads fresh data
-and the HTTP client, see [Operations](docs/operations.md).
+of a list job. Your application's log context and the language set with `lang.WithLocale` also
+travel in clear text. See [What a queued job stores](docs/operations.md#what-a-queued-job-stores)
+for the log context, `APP_KEY` rotation and failed jobs. For the `sync` connection, the kill switch,
+a job of your own that reads fresh data and the HTTP client, see [Operations](docs/operations.md).
 
 ## Delivery events
 

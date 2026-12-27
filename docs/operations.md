@@ -47,6 +47,9 @@ What to know:
   made in Klaviyo, such as a link in an email, is not seen.
 - **Per address.** A subscribe for one email and an unsubscribe for another email of the same person
   are not linked.
+- **Overlapping calls.** When a subscribe and an unsubscribe of one address run at the same time, the
+  one that writes its mark last is the newer write. On the `database` store, a call that loses its
+  connection writes its mark again, so it can rank above a call that started later.
 - **One request wide.** Between a job's check and Klaviyo's handling of its request, a newer write
   can still arrive. Klaviyo also processes both writes later, in its own order.
 - **The application key.** A mark's cache key is a keyed hash of the address, so no address is in
@@ -66,8 +69,9 @@ options, the keyed debounce ID of a debounced profile, and the profile ID and li
 The private key is never in a job; it is read from the settings when the job runs.
 
 - **Log context.** What your application put in the log context (`log.With`, `log.WithHidden`)
-  travels in every job payload in clear text, as it does for every job. A job payload is at most
-  about 700 KB, which leaves about 349 KB of SQS's 1 MiB for that context.
+  travels in every job payload in clear text, as it does for every job. So does the language set with
+  `lang.WithLocale`. A job payload is at most about 700 KB, which leaves about 349 KB of SQS's 1 MiB
+  for that context.
 - **`APP_KEY` rotation.** List the old key in `APP_PREVIOUS_KEYS` and queued jobs still open. If the
   key is replaced with no previous key, queued jobs fail with `ErrUnreadable`; their `Failed` event
   still has the kind and the `Ref`.
