@@ -2,7 +2,7 @@
 
 All notable changes will be documented here.
 
-## Unreleased
+## v0.3.0 - 2026-12-27
 
 - Requires Laravel Go `go.laravel.com v0.7.0` (was `v0.4.0`). No API change in this package, and it
   reads the jobs that v0.2.0 queued. The README says to use v0.2.0 on Laravel Go `v0.4.0`. Before you
