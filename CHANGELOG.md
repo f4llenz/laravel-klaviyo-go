@@ -2,6 +2,15 @@
 
 All notable changes will be documented here.
 
+## Unreleased
+
+- Requires Laravel Go `go.laravel.com v0.7.0` (was `v0.4.0`). No API change in this package, and it
+  reads the jobs that v0.2.0 queued. The README says to use v0.2.0 on Laravel Go `v0.4.0`. Before you
+  deploy, read the framework's upgrade guide: with SQS, a set `SQS_REGION` now chooses the region.
+- Documents framework changes that reach queued items: a job payload also holds the language set with
+  `lang.WithLocale`, in clear text; and when a database connection drops, the framework repeats the
+  write, so a `database` queue can hold a job twice and a consent mark can be written again.
+
 ## v0.2.0 - 2026-12-18
 
 - Requires Laravel Go `go.laravel.com v0.4.0` (was `v0.2.0`). No API change in this package. The
