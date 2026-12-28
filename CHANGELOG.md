@@ -2,7 +2,7 @@
 
 All notable changes will be documented here.
 
-## Unreleased
+## v0.3.1 - 2026-12-27
 
 - Fixes a subscribe that could undo a newer unsubscribe. When the connection to a `database` or
   `redis` cache store dropped while a `Subscription` wrote its consent mark, the write was repeated
