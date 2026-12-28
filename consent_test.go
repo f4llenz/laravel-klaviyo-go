@@ -38,11 +38,16 @@ func slowRetry(cfg *klaviyo.Config) { cfg.Backoff = []time.Duration{time.Minute}
 // superseded returns the Superseded events d received.
 func superseded(d *deliveries) []klaviyo.Superseded { return eventsOf[klaviyo.Superseded](d) }
 
+// listenSuperseded records the Superseded events in d.
+func listenSuperseded(d *deliveries) laraveltest.Option {
+	return listen(laravel.Listen(func(_ context.Context, e klaviyo.Superseded) error { return d.add(e) }))
+}
+
 // consentApp is workerApp with a listener for Superseded too.
 func consentApp(t *testing.T, configure func(*klaviyo.Config), with ...laraveltest.Option) (*laraveltest.Client, *httpclienttest.Fake, *deliveries) {
 	t.Helper()
 	d := &deliveries{}
-	opts := append([]laraveltest.Option{d.option(), listen(laravel.Listen(func(_ context.Context, e klaviyo.Superseded) error { return d.add(e) }))}, with...)
+	opts := append([]laraveltest.Option{d.option(), listenSuperseded(d)}, with...)
 	pkg := worker()
 	if configure != nil {
 		pkg = worker(configure)
@@ -380,8 +385,9 @@ func TestTraceSubscribeUnsubscribeSubscribe(t *testing.T) {
 }
 
 // concurrentWriters runs 64 Sends for one address at one frozen instant, half subscribes and half
-// unsubscribes, and checks that each took its own generation.
-func concurrentWriters(t *testing.T, client *laraveltest.Client) {
+// unsubscribes. Each unsubscribe takes its own generation and is sent. Each subscribe is sent, or
+// left out with Superseded because an unsubscribe came while it wrote its mark.
+func concurrentWriters(t *testing.T, client *laraveltest.Client, requests *httpclienttest.Fake, d *deliveries) {
 	t.Helper()
 	start := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
 	client.TravelTo(start)
@@ -407,8 +413,17 @@ func concurrentWriters(t *testing.T, client *laraveltest.Client) {
 	}
 	sub, unsub, found := markOf(t, ctx, klaviyo.ChannelEmailMarketing, piiEmail)
 	first := start.UnixMilli()
-	if !found || max(sub, unsub) != first+writers-1 || min(sub, unsub) < first || sub == unsub {
-		t.Errorf("mark %d:%d, want the newest generation %d", sub, unsub, first+writers-1)
+	withdrawn, left := 0, len(superseded(d))
+	if newest := first + int64(writers-left) - 1; !found || max(sub, unsub) != newest || sub == unsub {
+		t.Errorf("mark %d:%d with %d subscribes left out, want the newest generation %d", sub, unsub, left, newest)
+	}
+	for _, r := range requests.Sent() {
+		if strings.HasSuffix(r.URL, "bulk-delete-jobs") {
+			withdrawn++
+		}
+	}
+	if withdrawn != writers/2 || len(requests.Sent())+left != writers {
+		t.Errorf("%d requests, %d of them unsubscribes, and %d subscribes left out, want %d unsubscribes and %d in all", len(requests.Sent()), withdrawn, left, writers/2, writers)
 	}
 }
 
@@ -417,9 +432,9 @@ func TestConcurrentWritersTakeDistinctGenerations(t *testing.T) {
 
 	t.Run("memory store", func(t *testing.T) {
 		t.Parallel()
-		client, requests := sendApp(t, accepted)
-		concurrentWriters(t, client)
-		requests.AssertSentCount(64)
+		d := &deliveries{}
+		client, requests := sendApp(t, accepted, listenSuperseded(d))
+		concurrentWriters(t, client, requests, d)
 	})
 
 	t.Run("database store", func(t *testing.T) {
@@ -427,16 +442,16 @@ func TestConcurrentWritersTakeDistinctGenerations(t *testing.T) {
 		cfg := laraveltest.Config()
 		cfg.Database.URL = "sqlite://" + filepath.Join(t.TempDir(), "cache.sqlite")
 		cfg.Cache.Store = "database"
+		d := &deliveries{}
 		client := laraveltest.New(t, laravel.Options{
 			Config: cfg, Drivers: []db.Driver{sqlite.Driver}, Packages: []laravel.Package{klaviyo.New()},
 			Migrations: []db.Migration{{Name: "2026_12_03_000001_create_cache_tables", Run: cache.CreateTables}},
-		}, laraveltest.RefreshDatabase, laraveltest.Env(map[string]string{"KLAVIYO_PRIVATE_API_KEY": testKey}))
+		}, listenSuperseded(d), laraveltest.RefreshDatabase, laraveltest.Env(map[string]string{"KLAVIYO_PRIVATE_API_KEY": testKey}))
 		requests := httpclienttest.New(client).PreventStrayRequests().Respond(apiURL, accepted)
 		if _, ok := cache.From(client.Context()).Store().(*cache.DatabaseStore); !ok {
 			t.Fatalf("the cache store is %T, want the database store", cache.From(client.Context()).Store())
 		}
-		concurrentWriters(t, client)
-		requests.AssertSentCount(64)
+		concurrentWriters(t, client, requests, d)
 	})
 }
 

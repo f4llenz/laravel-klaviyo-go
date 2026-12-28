@@ -35,7 +35,9 @@ import (
 // application's cache, also under the kill switch, so that a queued write of the other kind that
 // runs later leaves those channels out. The mark stays when the request fails. A Subscription whose
 // mark cannot be written is refused with the cache's error as cause; an Unsubscription is sent, and
-// the cache's error is reported.
+// the cache's error is reported. A Subscription leaves out each channel for which an
+// Unsubscription wrote its mark while the Subscription was writing its own, and dispatches
+// Superseded; with no channel left it makes no request, and that is not an error.
 //
 // Inside a database transaction use Queue: the framework holds Sent listeners until the commit,
 // so their errors cannot reach Send's caller. A Subscription or an Unsubscription is refused there:
@@ -65,12 +67,18 @@ func Send(ctx context.Context, items ...Item) error {
 		}
 		// A consent write is marked before its request, so that a queued opposite write that runs
 		// later leaves its channels out. The mark stays whatever happens next.
-		_, err := claim(ctx, p.st)
-		if err == nil {
+		_, overtaken, err := claim(ctx, p.st)
+		for _, ch := range overtaken {
+			p.st.leaveOut(ch)
+		}
+		if err == nil && (len(overtaken) == 0 || p.st.anyChannel()) {
 			err = ErrDisabled
 			if cfg.Enabled {
 				err = c.sendOne(ctx, cfg, p.st, notify)
 			}
+		}
+		if len(overtaken) > 0 {
+			notify(Superseded{Kind: p.st.Kind, Ref: p.st.ref(), Channels: overtaken})
 		}
 		if err != nil {
 			if listeners != nil {
@@ -165,7 +173,8 @@ func push(ctx context.Context, cfg Config, ps []prepared, keys []string) error {
 	for i, p := range ps {
 		if consentKind(p.st.Kind) {
 			// The marks are written here, at the commit, and the generations go into the seal.
-			if p.st.Gen, err = claim(ctx, p.st); err != nil {
+			// A job leaves out what was overtaken when it runs.
+			if p.st.Gen, _, err = claim(ctx, p.st); err != nil {
 				return err
 			}
 			if p.raw, err = json.Marshal(p.st, json.Deterministic(true)); err != nil {
@@ -496,7 +505,8 @@ func (e *failure) Unwrap() error { return e.cause }
 // errConsentInTransaction is the error of Send for a consent write inside a database transaction.
 var errConsentInTransaction = errors.New("klaviyo: Send cannot write a Subscription or Unsubscription inside a database transaction: use Queue, which writes the consent mark and pushes the job after the commit, or Send after the commit")
 
-// DispatchError reports that Klaviyo accepted an item and a Sent listener then failed.
+// DispatchError reports that Klaviyo accepted an item and a Sent listener then failed, or that a
+// Superseded listener failed.
 type DispatchError struct{ Err error }
 
 func (e *DispatchError) Error() string {
