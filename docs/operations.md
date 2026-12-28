@@ -48,10 +48,15 @@ What to know:
 - **Per address.** A subscribe for one email and an unsubscribe for another email of the same person
   are not linked.
 - **Overlapping calls.** When a subscribe and an unsubscribe of one address run at the same time, the
-  one that writes its mark last is the newer write. On the `database` store, a call that loses its
-  connection writes its mark again, so it can rank above a call that started later.
-- **One request wide.** Between a job's check and Klaviyo's handling of its request, a newer write
-  can still arrive. Klaviyo also processes both writes later, in its own order.
+  one that writes its mark last is the newer write. A subscribe does not write its mark over that of
+  an unsubscribe that came while it was writing its marks: the unsubscribe is then the newer write,
+  also when the subscribe waited for a lost connection to a `database` or `redis` store. The queued
+  subscribe leaves the channel out when it runs, and `Send` leaves it out at once; both dispatch
+  `Superseded`. A `Send` with no channel left makes no request and is not an error, also under the
+  kill switch. An unsubscribe that loses its connection can write its mark again, above a subscribe
+  that started later: when the order is not known, the withdrawal wins.
+- **One request wide.** Between a job's check, or the mark of a `Send`, and Klaviyo's handling of the
+  request, a newer write can still arrive. Klaviyo also processes both writes later, in its own order.
 - **The application key.** A mark's cache key is a keyed hash of the address, so no address is in
   the cache in clear text. After `APP_KEY` changes, writes before and after the change are not
   linked.

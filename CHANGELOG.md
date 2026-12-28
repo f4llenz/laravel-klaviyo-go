@@ -2,6 +2,18 @@
 
 All notable changes will be documented here.
 
+## Unreleased
+
+- Fixes a subscribe that could undo a newer unsubscribe. When the connection to a `database` or
+  `redis` cache store dropped while a `Subscription` wrote its consent mark, the write was repeated
+  and could rank above an `Unsubscription` made in the meantime: a queued unsubscribe was dropped and
+  the person stayed subscribed. An unsubscribe that writes its mark while a subscribe is writing its
+  marks is now always the newer write, on every store. `Send` of such a `Subscription` leaves the
+  channel out and dispatches `Superseded`; with no channel left it makes no request and returns no
+  error. No API change, and the marks and jobs of earlier versions are read as before.
+- Documents that a lost cache connection can make the debounce keep the older of two overlapping
+  profile updates.
+
 ## v0.3.0 - 2026-12-27
 
 - Requires Laravel Go `go.laravel.com v0.7.0` (was `v0.4.0`). No API change in this package, and it

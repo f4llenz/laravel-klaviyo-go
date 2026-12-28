@@ -18,7 +18,9 @@ import (
 
 // Superseded is dispatched when a queued Subscription or Unsubscription leaves channels out,
 // because the application sent or queued a later write of the other kind for them. When no channel
-// is left, the job made no request and ends without a failed_jobs row.
+// is left, the job made no request and ends without a failed_jobs row. Send dispatches it for a
+// Subscription when an Unsubscription wrote its mark while Send was writing those of the
+// Subscription.
 type Superseded struct {
 	Kind     Kind
 	Ref      string
@@ -104,13 +106,23 @@ func parseMark(raw string) (sub, unsub int64) {
 // write of its kind, in one compare-and-swap: two writers never share a generation, a generation
 // never goes down, and nothing is removed. A generation is at least the clock in milliseconds, so
 // a write after a mark expired still ranks above the jobs written before it.
-func raise(ctx context.Context, key string, kind Kind) (int64, error) {
+//
+// seen is the newest unsubscribe on record when a subscribe's call began to write its marks. An
+// unsubscribe above it came during the call, and is the newer write: the subscribe records nothing
+// more and gets seen as its generation, which ranks below. Without this rule a subscribe whose
+// connection dropped would rank above every unsubscribe made until the repeat: the database and
+// redis stores repeat such a swap, which then reports false, whether the first run was made or not.
+// An unsubscribe always raises its mark: when the order is not known, the withdrawal wins.
+func raise(ctx context.Context, key string, kind Kind, seen int64) (gen int64, overtaken bool, err error) {
 	for {
 		raw, found, err := cache.Get[string](ctx, key)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		sub, unsub := parseMark(raw)
+		if kind == KindSubscribe && unsub > seen {
+			return seen, true, nil
+		}
 		gen := max(max(sub, unsub)+1, date.Now(ctx).UnixMilli())
 		if kind == KindSubscribe {
 			sub = gen
@@ -123,41 +135,58 @@ func raise(ctx context.Context, key string, kind Kind) (int64, error) {
 		}
 		swapped, err := cache.CompareAndSwap(ctx, key, old, fmt.Sprintf("%d:%d", sub, unsub), markTTL)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if swapped {
-			return gen, nil
+			return gen, false, nil
 		}
 		if err := ctx.Err(); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 }
 
-// claim writes the marks of a consent item and returns its generation for each channel. A
-// Subscription whose mark cannot be written is refused: a subscribe that could not be checked is
-// not sent. An Unsubscription goes on without that mark: the error is reported, and a withdrawal is
-// never held back by the cache.
-func claim(ctx context.Context, st stored) (map[Channel]int64, error) {
+// claim writes the marks of a consent item and returns its generation for each channel, and the
+// channels of a Subscription for which an Unsubscription wrote its mark meanwhile. A Subscription
+// whose mark cannot be written is refused: a subscribe that could not be checked is not sent. An
+// Unsubscription goes on without that mark: the error is reported, and a withdrawal is never held
+// back by the cache.
+func claim(ctx context.Context, st stored) (gens map[Channel]int64, overtaken []Channel, err error) {
 	if !consentKind(st.Kind) {
-		return nil, nil
+		return nil, nil, nil
 	}
+	const text = "klaviyo: the consent mark could not be written to the cache"
 	ms, err := st.marks(ctx)
 	if err != nil {
-		return nil, markError(ctx, st.Kind, "klaviyo: the consent mark could not be written to the cache", err)
+		return nil, nil, markError(ctx, st.Kind, text, err)
 	}
-	gens := map[Channel]int64{}
-	for _, m := range ms {
-		gen, err := raise(ctx, m.key, st.Kind)
+	seen := make([]int64, len(ms))
+	if st.Kind == KindSubscribe {
+		// All channels are read before the first write: an unsubscribe of several channels may come
+		// while the first one is written.
+		for i, m := range ms {
+			raw, _, err := cache.Get[string](ctx, m.key)
+			if err != nil {
+				return nil, nil, markError(ctx, st.Kind, text, err)
+			}
+			_, seen[i] = parseMark(raw)
+		}
+	}
+	gens = map[Channel]int64{}
+	for i, m := range ms {
+		gen, late, err := raise(ctx, m.key, st.Kind, seen[i])
 		if err != nil {
-			if err := markError(ctx, st.Kind, "klaviyo: the consent mark could not be written to the cache", err); err != nil {
-				return nil, err
+			if err := markError(ctx, st.Kind, text, err); err != nil {
+				return nil, nil, err
 			}
 			continue
 		}
 		gens[m.channel] = gen
+		if late {
+			overtaken = append(overtaken, m.channel)
+		}
 	}
-	return gens, nil
+	return gens, overtaken, nil
 }
 
 // markError returns the error of a Subscription's mark, and reports that of an Unsubscription.

@@ -305,6 +305,10 @@ pushed with no delay. A profile is the same when its first identifier is: `ID`, 
   the identifier counts: an email and an external ID with the same text are two profiles.
 - The debounce entry lives for ten debounce times, and at least five minutes. An older job that is
   retried later than that can land after a newer one.
+- When two `Queue` calls for one profile overlap and the older one loses its connection to a
+  `database` or `redis` cache store, the framework can write the older entry again over the newer
+  one. The older data is then sent and the newer job is dropped. If that matters, send
+  [fresh data on each attempt](docs/operations.md#fresh-data-on-each-attempt) instead.
 
 ## What a queued job stores
 
@@ -325,7 +329,7 @@ A listener may run more than once for the same item, so make each one idempotent
 | --- | --- | --- |
 | `Sent` | after each accepted request, from `Send` and from the job | `Kind`, `Ref`, `ProfileID` and `Created` (profiles), `ListID` (lists), `UniqueID` (events), `Queued` |
 | `Failed` | when a queued job fails for good | `Kind`, `Ref`, `ProfileID`, `ListID`, `UniqueID`, `Error`, `Status`, `Retryable`, `Err` |
-| `Superseded` | when a queued consent job leaves channels out | `Kind`, `Ref`, `Channels` |
+| `Superseded` | when a queued consent job, or a `Send` that a newer unsubscribe overtook, leaves channels out | `Kind`, `Ref`, `Channels` |
 
 `Sent` for a profile means stored, and for a list means added. For an event, a subscription and an
 unsubscription it means accepted: Klaviyo processes it later and can still drop it.
